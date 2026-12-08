@@ -10,3 +10,9 @@ name = "plt-cli"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+plulistentogether-client-core = { version = "0.1.0", path = "../client-core" }
+plulistentogether-protocol = { version = "0.1.0", path = "../protocol" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time", "signal", "sync"] }
+tracing = "0.1.44"
