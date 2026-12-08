@@ -7,6 +7,7 @@ pub mod engine;
 pub mod logging;
 pub mod paths;
 pub mod settings;
+pub mod spotify;
 pub mod sources;
 
 /// Sent with every HTTP and WebSocket request; Cloudflare rejects "scripty"

@@ -12,6 +12,10 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 cpal = "0.18.2"
 dirs = "7.0.0"
 futures-util = "0.3.34"
+librespot-core = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-metadata = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-oauth = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-playback = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
 plulistentogether-protocol = { version = "0.1.0", path = "../protocol" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy", "query"] }
 rtrb = "0.4.1"
