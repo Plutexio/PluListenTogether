@@ -10,9 +10,15 @@ anyhow = "1.0.105"
 async-trait = "0.1.92"
 plulistentogether-protocol = { version = "0.1.0", path = "../protocol" }
 serde_json = "1.0.157"
-tokio = { version = "1.54.1", features = ["process", "io-util", "time", "rt", "macros", "sync", "fs"] }
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["process", "io-util", "time", "rt", "macros", "sync", "fs", "rt-multi-thread", "net"] }
 tracing = "0.1.44"
 url = "2.5.9"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util", "rt-multi-thread"] }
+
+[features]
+# Exposes `media::fake::FakeFetcher` to the integration tests.
+test-util = []
