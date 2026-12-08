@@ -1,0 +1,9 @@
+[package]
+name = "plulistentogether-server"
+description = "PluListenTogether: session server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+plulistentogether-protocol = { version = "0.1.0", path = "../protocol" }
