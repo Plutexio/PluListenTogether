@@ -21,9 +21,8 @@ at run time. The easiest way to run it is Docker.
 
 ```sh
 cp .env.example .env        # then set PLT_SERVER_KEY
-mkdir -p cache && chown 10001 cache   # the container runs as uid 10001
 docker compose up -d --build
-curl http://127.0.0.1:7878/health     # ok
+curl http://127.0.0.1:7880/health     # ok
 ```
 
 `PLT_SERVER_KEY` is required. Whoever knows it can create sessions; joining a
@@ -35,17 +34,21 @@ Without Docker: `PLT_SERVER_KEY=... cargo run --release -p plulistentogether-ser
 
 ### Behind a Cloudflare tunnel
 
-The compose file publishes the port on `127.0.0.1` only. Point `cloudflared`
-at it with an ingress entry such as:
+The compose file publishes the port on `127.0.0.1` only, as 7880 by default
+(set `PLT_HOST_PORT` in `.env` to change it). The audio cache lives in the
+`cache` Docker volume. Point `cloudflared` at the port with an ingress entry
+such as:
 
 ```yaml
 ingress:
   - hostname: listen.<your-domain>
-    service: http://localhost:7878
+    service: http://localhost:7880
   - service: http_status:404
 ```
 
-WebSockets pass through the tunnel without extra configuration. Clients then
+With a tunnel managed from the Cloudflare dashboard (`--token`), add the same
+as a public hostname of the tunnel instead. WebSockets pass through the tunnel
+without extra configuration. Clients then
 use `wss://listen.<your-domain>/ws`.
 
 ### Updating yt-dlp

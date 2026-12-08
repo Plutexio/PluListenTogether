@@ -4,9 +4,14 @@ services:
       context: .
       dockerfile: crates/server/Dockerfile
     restart: unless-stopped
-    # Only the local cloudflared tunnel talks to it.
+    # Only the local cloudflared tunnel talks to it. The host port defaults to
+    # 7880, since 7878 is often taken (PluSystemMonitor's plusysmond).
     ports:
-      - "127.0.0.1:7878:7878"
+      - "127.0.0.1:${PLT_HOST_PORT:-7880}:7878"
+    # A named volume takes the image's ownership of /cache (uid 10001).
     volumes:
-      - ./cache:/cache
+      - cache:/cache
     env_file: .env
+
+volumes:
+  cache:
