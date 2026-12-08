@@ -11,6 +11,9 @@ The project is a Rust workspace:
 - `crates/protocol`: the messages the server and the clients exchange
   (JSON over a WebSocket).
 - `crates/server`: the session server.
+- `crates/client-core`: the client library (connection, clock sync, audio
+  engine).
+- `crates/cli`: `plt-cli`, a console client for testing.
 
 ## Server
 
@@ -70,6 +73,42 @@ is enough: `docker compose restart`. Rebuild with
 | `PLT_DOWNLOAD_TIMEOUT_SECS` | `600` | Give up on a download after this long |
 | `PLT_YTDLP` | `yt-dlp` | Path to the yt-dlp binary |
 | `PLT_LOG` | `info` | Log filter (`tracing` syntax, e.g. `debug`) |
+
+## Test client `plt-cli`
+
+`plt-cli` is a console client: no Spotify yet, but it plays YouTube and
+SoundCloud tracks in sync with other clients. Download it from the
+[Releases](../../releases) page (Windows `.zip`, Linux `.tar.gz`), or build it
+with `cargo build --release -p plulistentogether-cli` (on Linux this needs the
+ALSA development files, e.g. `libasound2-dev`).
+
+```sh
+plt-cli devices                     # list the audio outputs
+plt-cli tone [--device NAME]        # 2 s of 440 Hz, to check the sound
+plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room pw
+plt-cli --nick bob join room pw     # server, key and nick are remembered
+```
+
+`--server`, `--key` and `--nick` are saved to `settings.toml`; only whoever
+creates a session needs the key. Inside a session type commands, one per line:
+
+| Command | What it does |
+|---|---|
+| `search yt\|sc <text>` | search YouTube or SoundCloud, numbered results |
+| `add <n>...` | add results from the last search |
+| `url <link>` | add a track or a whole playlist |
+| `play`, `pause`, `skip`, `prev` | control playback for everyone |
+| `seek <s>` or `seek m:ss` | jump to a position |
+| `queue` | show the queue and who is in the session |
+| `status` | connection, clock, audio device, drift and underruns |
+| `offset <ms>` | delay for the current output device (Bluetooth), saved |
+| `volume <0-100>` | local volume, saved |
+| `logs` | write all logs to one file in the current directory |
+| `quit` | leave |
+
+Settings and logs live in `%APPDATA%\PluListenTogether\` on Windows and in
+`~/.config/plulistentogether/` on Linux (`settings.toml` and `logs/`). Set
+`PLT_CONFIG_DIR` to use another directory and `PLT_LOG=debug` for more logs.
 
 ## License
 
