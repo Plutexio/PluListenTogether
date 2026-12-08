@@ -1,0 +1,12 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: crates/server/Dockerfile
+    restart: unless-stopped
+    # Only the local cloudflared tunnel talks to it.
+    ports:
+      - "127.0.0.1:7878:7878"
+    volumes:
+      - ./cache:/cache
+    env_file: .env

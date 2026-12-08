@@ -1,0 +1,73 @@
+# PluListenTogether
+
+Listen to music together with a friend, in sync. Everyone plays the tracks
+on their own machine; a small server keeps one shared queue and the shared
+playback state (what plays, where, paused or not), and hands out the audio
+of YouTube and SoundCloud tracks. Spotify tracks are played by each client
+with its own account: the server never sees Spotify credentials or tokens.
+
+The project is a Rust workspace:
+
+- `crates/protocol`: the messages the server and the clients exchange
+  (JSON over a WebSocket).
+- `crates/server`: the session server.
+
+## Server
+
+The server is a single binary (axum + tokio) that needs `yt-dlp` and `ffmpeg`
+at run time. The easiest way to run it is Docker.
+
+### Running
+
+```sh
+cp .env.example .env        # then set PLT_SERVER_KEY
+mkdir -p cache && chown 10001 cache   # the container runs as uid 10001
+docker compose up -d --build
+curl http://127.0.0.1:7878/health     # ok
+```
+
+`PLT_SERVER_KEY` is required. Whoever knows it can create sessions; joining a
+session needs only the session's name and password. State lives in memory
+only; the disk holds just the cache of downloaded audio.
+
+Without Docker: `PLT_SERVER_KEY=... cargo run --release -p plulistentogether-server`
+(with `yt-dlp` and `ffmpeg` in `PATH`).
+
+### Behind a Cloudflare tunnel
+
+The compose file publishes the port on `127.0.0.1` only. Point `cloudflared`
+at it with an ingress entry such as:
+
+```yaml
+ingress:
+  - hostname: listen.<your-domain>
+    service: http://localhost:7878
+  - service: http_status:404
+```
+
+WebSockets pass through the tunnel without extra configuration. Clients then
+use `wss://listen.<your-domain>/ws`.
+
+### Updating yt-dlp
+
+The container updates yt-dlp when it starts (`yt-dlp -U`), so restarting it
+is enough: `docker compose restart`. Rebuild with
+`docker compose up -d --build` to update the server itself.
+
+### Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLT_SERVER_KEY` | (required) | Key needed to create a session |
+| `PLT_LISTEN` | `0.0.0.0:7878` | Address to listen on |
+| `PLT_CACHE_DIR` | `./cache` (`/cache` in the image) | Where downloaded audio is kept |
+| `PLT_CACHE_LIMIT_MB` | `2048` | Cache size; least recently used files go first |
+| `PLT_EMPTY_SESSION_TTL_SECS` | `3600` | How long an empty session lives |
+| `PLT_DOWNLOAD_CONCURRENCY` | `2` | Downloads at the same time |
+| `PLT_DOWNLOAD_TIMEOUT_SECS` | `600` | Give up on a download after this long |
+| `PLT_YTDLP` | `yt-dlp` | Path to the yt-dlp binary |
+| `PLT_LOG` | `info` | Log filter (`tracing` syntax, e.g. `debug`) |
+
+## License
+
+GPL-3.0-or-later.
