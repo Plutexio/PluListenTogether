@@ -1,0 +1,115 @@
+# PluListenTogether
+
+Listen to music together with a friend, in sync. Everyone plays the tracks
+on their own machine; a small server keeps one shared queue and the shared
+playback state (what plays, where, paused or not), and hands out the audio
+of YouTube and SoundCloud tracks. Spotify tracks are played by each client
+with its own account: the server never sees Spotify credentials or tokens.
+
+The project is a Rust workspace:
+
+- `crates/protocol`: the messages the server and the clients exchange
+  (JSON over a WebSocket).
+- `crates/server`: the session server.
+- `crates/client-core`: the client library (connection, clock sync, audio
+  engine).
+- `crates/cli`: `plt-cli`, a console client for testing.
+
+## Server
+
+The server is a single binary (axum + tokio) that needs `yt-dlp` and `ffmpeg`
+at run time. The easiest way to run it is Docker.
+
+### Running
+
+```sh
+cp .env.example .env        # then set PLT_SERVER_KEY
+docker compose up -d --build
+curl http://127.0.0.1:7880/health     # ok
+```
+
+`PLT_SERVER_KEY` is required. Whoever knows it can create sessions; joining a
+session needs only the session's name and password. State lives in memory
+only; the disk holds just the cache of downloaded audio.
+
+Without Docker: `PLT_SERVER_KEY=... cargo run --release -p plulistentogether-server`
+(with `yt-dlp` and `ffmpeg` in `PATH`).
+
+### Behind a Cloudflare tunnel
+
+The compose file publishes the port on `127.0.0.1` only, as 7880 by default
+(set `PLT_HOST_PORT` in `.env` to change it). The audio cache lives in the
+`cache` Docker volume. Point `cloudflared` at the port with an ingress entry
+such as:
+
+```yaml
+ingress:
+  - hostname: listen.<your-domain>
+    service: http://localhost:7880
+  - service: http_status:404
+```
+
+With a tunnel managed from the Cloudflare dashboard (`--token`), add the same
+as a public hostname of the tunnel instead. WebSockets pass through the tunnel
+without extra configuration. Clients then
+use `wss://listen.<your-domain>/ws`.
+
+### Updating yt-dlp
+
+The container updates yt-dlp when it starts (`yt-dlp -U`), so restarting it
+is enough: `docker compose restart`. Rebuild with
+`docker compose up -d --build` to update the server itself.
+
+### Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLT_SERVER_KEY` | (required) | Key needed to create a session |
+| `PLT_LISTEN` | `0.0.0.0:7878` | Address to listen on |
+| `PLT_CACHE_DIR` | `./cache` (`/cache` in the image) | Where downloaded audio is kept |
+| `PLT_CACHE_LIMIT_MB` | `2048` | Cache size; least recently used files go first |
+| `PLT_EMPTY_SESSION_TTL_SECS` | `3600` | How long an empty session lives |
+| `PLT_DOWNLOAD_CONCURRENCY` | `2` | Downloads at the same time |
+| `PLT_DOWNLOAD_TIMEOUT_SECS` | `600` | Give up on a download after this long |
+| `PLT_YTDLP` | `yt-dlp` | Path to the yt-dlp binary |
+| `PLT_LOG` | `info` | Log filter (`tracing` syntax, e.g. `debug`) |
+
+## Test client `plt-cli`
+
+`plt-cli` is a console client: no Spotify yet, but it plays YouTube and
+SoundCloud tracks in sync with other clients. Download it from the
+[Releases](../../releases) page (Windows `.zip`, Linux `.tar.gz`), or build it
+with `cargo build --release -p plulistentogether-cli` (on Linux this needs the
+ALSA development files, e.g. `libasound2-dev`).
+
+```sh
+plt-cli devices                     # list the audio outputs
+plt-cli tone [--device NAME]        # 2 s of 440 Hz, to check the sound
+plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room pw
+plt-cli --nick bob join room pw     # server, key and nick are remembered
+```
+
+`--server`, `--key` and `--nick` are saved to `settings.toml`; only whoever
+creates a session needs the key. Inside a session type commands, one per line:
+
+| Command | What it does |
+|---|---|
+| `search yt\|sc <text>` | search YouTube or SoundCloud, numbered results |
+| `add <n>...` | add results from the last search |
+| `url <link>` | add a track or a whole playlist |
+| `play`, `pause`, `skip`, `prev` | control playback for everyone |
+| `seek <s>` or `seek m:ss` | jump to a position |
+| `queue` | show the queue and who is in the session |
+| `status` | connection, clock, audio device, drift and underruns |
+| `offset <ms>` | delay for the current output device (Bluetooth), saved |
+| `volume <0-100>` | local volume, saved |
+| `logs` | write all logs to one file in the current directory |
+| `quit` | leave |
+
+Settings and logs live in `%APPDATA%\PluListenTogether\` on Windows and in
+`~/.config/plulistentogether/` on Linux (`settings.toml` and `logs/`). Set
+`PLT_CONFIG_DIR` to use another directory and `PLT_LOG=debug` for more logs.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

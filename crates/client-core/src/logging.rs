@@ -1,0 +1,86 @@
+//! Daily-rotated log files (7 kept) plus stderr, and exporting them.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{Builder, Rotation};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+const PREFIX: &str = "plulistentogether.log";
+
+/// Keep the returned guard alive for as long as logging should work.
+/// The filter comes from `PLT_LOG` (default `info`).
+pub fn init(dir: &Path) -> anyhow::Result<WorkerGuard> {
+    std::fs::create_dir_all(dir)?;
+    let appender = Builder::new()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(PREFIX)
+        .max_log_files(7)
+        .build(dir)
+        .context("creating the log file appender")?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    let filter = EnvFilter::try_from_env("PLT_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(writer),
+        )
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("logging already initialised: {e}"))?;
+    Ok(guard)
+}
+
+/// Concatenates the log files, oldest first, into
+/// `dest_dir/plulistentogether-logs-<YYYYMMDD-HHMMSS>.txt`.
+pub fn export(dir: &Path, dest_dir: &Path) -> anyhow::Result<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(PREFIX))
+        })
+        .collect();
+    // The suffix is the date, so name order is age order.
+    files.sort();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let dest = dest_dir.join(format!("plulistentogether-logs-{stamp}.txt"));
+    let mut out = Vec::new();
+    for f in files {
+        out.extend(std::fs::read(&f).with_context(|| format!("reading {}", f.display()))?);
+    }
+    std::fs::write(&dest, out)?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_concatenates_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        // Written newest first on purpose.
+        std::fs::write(
+            dir.path().join("plulistentogether.log.2026-12-02"),
+            "SECOND\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("plulistentogether.log.2026-12-01"),
+            "FIRST\n",
+        )
+        .unwrap();
+        let out = export(dir.path(), dest.path()).unwrap();
+        let text = std::fs::read_to_string(out).unwrap();
+        assert!(text.find("FIRST").unwrap() < text.find("SECOND").unwrap());
+    }
+}
