@@ -76,8 +76,8 @@ is enough: `docker compose restart`. Rebuild with
 
 ## Test client `plt-cli`
 
-`plt-cli` is a console client: no Spotify yet, but it plays YouTube and
-SoundCloud tracks in sync with other clients. Download it from the
+`plt-cli` is a console client that plays YouTube, SoundCloud and Spotify
+tracks in sync with other clients. Spotify needs your own Premium account. Download it from the
 [Releases](../../releases) page (Windows `.zip`, Linux `.tar.gz`), or build it
 with `cargo build --release -p plulistentogether-cli` (on Linux this needs the
 ALSA development files, e.g. `libasound2-dev`).
@@ -85,6 +85,8 @@ ALSA development files, e.g. `libasound2-dev`).
 ```sh
 plt-cli devices                     # list the audio outputs
 plt-cli tone [--device NAME]        # 2 s of 440 Hz, to check the sound
+plt-cli spotify login               # browser login; saved, needed only once
+plt-cli spotify whoami              # show the saved account (also: logout)
 plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room pw
 plt-cli --nick bob join room pw     # server, key and nick are remembered
 ```
@@ -94,17 +96,21 @@ creates a session needs the key. Inside a session type commands, one per line:
 
 | Command | What it does |
 |---|---|
-| `search yt\|sc <text>` | search YouTube or SoundCloud, numbered results |
+| `search yt\|sc\|sp <text>` | search YouTube, SoundCloud or Spotify, numbered results |
 | `add <n>...` | add results from the last search |
-| `url <link>` | add a track or a whole playlist |
+| `url <link>` | add a track, album or playlist (Spotify links are read with your own login, up to 100 tracks) |
 | `play`, `pause`, `skip`, `prev` | control playback for everyone |
 | `seek <s>` or `seek m:ss` | jump to a position |
 | `queue` | show the queue and who is in the session |
-| `status` | connection, clock, audio device, drift and underruns |
+| `spotify login\|logout\|whoami` | same as the command line form |
+| `status` | Spotify account, connection, clock, audio device, drift and underruns |
 | `offset <ms>` | delay for the current output device (Bluetooth), saved |
 | `volume <0-100>` | local volume, saved |
 | `logs` | write all logs to one file in the current directory |
 | `quit` | leave |
+
+Spotify credentials are stored in the `spotify/` folder next to them and never
+leave your computer; the server only sees track ids.
 
 Settings and logs live in `%APPDATA%\PluListenTogether\` on Windows and in
 `~/.config/plulistentogether/` on Linux (`settings.toml` and `logs/`). Set

@@ -5,6 +5,9 @@ use plulistentogether_protocol::Source;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliCmd {
     Search { source: Source, query: String },
+    SpotifyLogin,
+    SpotifyLogout,
+    SpotifyWhoami,
     Add(Vec<usize>),
     Url(String),
     Play,
@@ -21,8 +24,9 @@ pub enum CliCmd {
     Quit,
 }
 
-pub const COMMANDS: &str = "search yt|sc <text>, add <n>..., url <link>, play, pause, skip, prev, \
-seek <seconds|m:ss>, queue, status, offset <ms>, volume <0-100>, logs, help, quit";
+pub const COMMANDS: &str = "search yt|sc|sp <text>, add <n>..., url <link>, play, pause, skip, prev, \
+seek <seconds|m:ss>, queue, status, offset <ms>, volume <0-100>, \
+spotify login|logout|whoami, logs, help, quit";
 
 fn parse_seconds(s: &str) -> Result<u64, String> {
     let bad = || format!("not a time: {s:?} (use seconds or m:ss)");
@@ -51,15 +55,16 @@ pub fn parse_line(line: &str) -> Result<CliCmd, String> {
         "search" => {
             let (src, query) = rest
                 .split_once(char::is_whitespace)
-                .ok_or("usage: search yt|sc <text>")?;
+                .ok_or("usage: search yt|sc|sp <text>")?;
             let source = match src {
                 "yt" => Source::Youtube,
                 "sc" => Source::Soundcloud,
-                _ => return Err("usage: search yt|sc <text>".into()),
+                "sp" => Source::Spotify,
+                _ => return Err("usage: search yt|sc|sp <text>".into()),
             };
             let query = query.trim();
             if query.is_empty() {
-                return Err("usage: search yt|sc <text>".into());
+                return Err("usage: search yt|sc|sp <text>".into());
             }
             Ok(CliCmd::Search {
                 source,
@@ -75,6 +80,12 @@ pub fn parse_line(line: &str) -> Result<CliCmd, String> {
         }
         "url" if !rest.is_empty() => Ok(CliCmd::Url(rest.into())),
         "url" => Err("usage: url <link>".into()),
+        "spotify" => match rest {
+            "login" => Ok(CliCmd::SpotifyLogin),
+            "logout" => Ok(CliCmd::SpotifyLogout),
+            "whoami" => Ok(CliCmd::SpotifyWhoami),
+            _ => Err("usage: spotify login|logout|whoami".into()),
+        },
         "play" => no_args(CliCmd::Play),
         "pause" => no_args(CliCmd::Pause),
         "skip" => no_args(CliCmd::Skip),
@@ -155,7 +166,7 @@ mod tests {
     fn unknown_command_lists_commands() {
         let err = parse_line("dance").unwrap_err();
         assert!(err.contains("dance"));
-        assert!(err.contains("search yt|sc"));
+        assert!(err.contains("search yt|sc|sp"));
         assert!(err.contains("volume"));
     }
 
@@ -172,5 +183,21 @@ mod tests {
         assert!(parse_line("search").is_err());
         assert!(parse_line("search spotify x").is_err());
         assert!(parse_line("search yt").is_err());
+    }
+
+    #[test]
+    fn parses_spotify_search_and_account_commands() {
+        assert_eq!(
+            parse_line("search sp daft punk").unwrap(),
+            CliCmd::Search {
+                source: Source::Spotify,
+                query: "daft punk".into()
+            }
+        );
+        assert_eq!(parse_line("spotify login").unwrap(), CliCmd::SpotifyLogin);
+        assert_eq!(parse_line("spotify logout").unwrap(), CliCmd::SpotifyLogout);
+        assert_eq!(parse_line("spotify whoami").unwrap(), CliCmd::SpotifyWhoami);
+        assert!(parse_line("spotify").is_err());
+        assert!(parse_line("spotify dance").is_err());
     }
 }

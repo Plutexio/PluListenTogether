@@ -28,6 +28,11 @@ enum Cmd {
     Join { name: String, password: String },
     /// List the audio output devices.
     Devices,
+    /// Log in to, out of, or check the Spotify account (outside a session).
+    Spotify {
+        #[command(subcommand)]
+        action: SpotifyAction,
+    },
     /// Play a 2 second 440 Hz tone to check the sound.
     Tone {
         #[arg(long)]
@@ -35,10 +40,28 @@ enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+enum SpotifyAction {
+    /// Log in through the browser; the credentials are saved locally.
+    Login,
+    /// Forget the saved credentials.
+    Logout,
+    /// Show the logged-in account.
+    Whoami,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     match args.command {
+        Cmd::Spotify { action } => {
+            let cmd = match action {
+                SpotifyAction::Login => commands::CliCmd::SpotifyLogin,
+                SpotifyAction::Logout => commands::CliCmd::SpotifyLogout,
+                SpotifyAction::Whoami => commands::CliCmd::SpotifyWhoami,
+            };
+            repl::spotify_account_command(&repl::spotify_account()?, &cmd).await
+        }
         Cmd::Devices => repl::devices(),
         Cmd::Tone { device } => repl::tone(device).await,
         Cmd::Create { name, password } => {

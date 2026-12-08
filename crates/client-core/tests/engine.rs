@@ -6,12 +6,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use common::*;
 use plulistentogether_client_core::audio::PcmSource;
+use plulistentogether_client_core::audio::file::MediaFetcher;
 use plulistentogether_client_core::audio::mixer::{MixerStats, Scheduled};
 use plulistentogether_client_core::audio::output::AudioSink;
 use plulistentogether_client_core::clock::LocalClock;
 use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
 use plulistentogether_client_core::engine::Engine;
-use plulistentogether_client_core::sources::SourceFactory;
+use plulistentogether_client_core::sources::{ServerFiles, SourceFactory, Sources};
+use plulistentogether_client_core::spotify::SpotifyAccount;
+use plulistentogether_client_core::spotify::playback::SpotifyPlayback;
 use plulistentogether_protocol::{Command, MemberStatus, Notice, Playback, Source, Track};
 use tokio::time::{sleep, timeout};
 
@@ -391,4 +394,51 @@ async fn removed_next_is_cleared_from_the_mixer() {
     })
     .await;
     assert_eq!(b.sink.currents(), 1);
+}
+
+/// Review focus: a partner adds a Spotify track and I am not logged in.
+#[tokio::test]
+async fn spotify_without_login_reports_cannot_play() {
+    let server = start_server().await;
+    let a = client(server.ws_url(), true, "ala", None).await;
+    let mut notices = a.conn.notices();
+
+    // Bob runs the real source factory over an empty config dir.
+    let clock = LocalClock::new();
+    let conn = Connection::start(server.ws_url(), request(false, "bob"), clock);
+    let dir = tempfile::tempdir().unwrap();
+    let sources = Sources::new(
+        ServerFiles::new(MediaFetcher::new(&server.ws_url()).unwrap(), conn.clone()),
+        SpotifyPlayback::new(SpotifyAccount::new(dir.path().join("spotify"))),
+    );
+    let sink = Arc::new(FakeSink::default());
+    let _engine = Engine::start(conn.clone(), sink.clone(), Arc::new(sources), clock);
+    connected(&conn).await;
+
+    a.conn
+        .command(Command::Add {
+            tracks: vec![track(Source::Spotify, "4uLU6hMCjMI75M1A2tKUQC", 120_000)],
+            next: false,
+        })
+        .await
+        .unwrap();
+    let notice = timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok(n @ Notice::CannotPlay { .. }) = notices.recv().await {
+                return n;
+            }
+        }
+    })
+    .await
+    .expect("no notice");
+    match notice {
+        Notice::CannotPlay { nick, reason, .. } => {
+            assert_eq!(nick, "bob");
+            assert!(reason.contains("zaloguj się do Spotify"), "{reason}");
+        }
+        _ => unreachable!(),
+    }
+    let state = a.conn.session().borrow().clone().unwrap();
+    assert!(matches!(state.playback, Playback::Playing { .. }));
+    assert_eq!(sink.currents(), 0);
 }

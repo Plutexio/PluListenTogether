@@ -11,12 +11,48 @@ use plulistentogether_client_core::clock::LocalClock;
 use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
 use plulistentogether_client_core::engine::Engine;
 use plulistentogether_client_core::settings::Settings;
-use plulistentogether_client_core::sources::ServerFiles;
+use plulistentogether_client_core::sources::{ServerFiles, Sources};
+use plulistentogether_client_core::spotify::SpotifyAccount;
+use plulistentogether_client_core::spotify::links::{
+    MAX_COLLECTION, SpotifyLink, expand, is_spotify_url, parse_spotify_link,
+};
+use plulistentogether_client_core::spotify::playback::SpotifyPlayback;
+use plulistentogether_client_core::spotify::webapi;
 use plulistentogether_client_core::{audio::file::MediaFetcher, logging, paths};
-use plulistentogether_protocol::{Command, Notice, Playback, Prep, SessionState, Track};
+use plulistentogether_protocol::{Command, Notice, Playback, Prep, SessionState, Source, Track};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::commands::{COMMANDS, CliCmd, parse_line};
+
+pub fn spotify_account() -> anyhow::Result<SpotifyAccount> {
+    Ok(SpotifyAccount::new(paths::config_dir()?.join("spotify")))
+}
+
+/// `plt-cli spotify login|logout|whoami`, also usable inside a session.
+pub async fn spotify_account_command(acc: &SpotifyAccount, cmd: &CliCmd) -> anyhow::Result<()> {
+    match cmd {
+        CliCmd::SpotifyLogin => {
+            say("Otwieram przeglądarkę…");
+            let name = acc.login_interactive().await?;
+            say(format!("Zalogowano do Spotify jako {name}"));
+        }
+        CliCmd::SpotifyLogout => {
+            acc.logout().await?;
+            say("Wylogowano ze Spotify.");
+        }
+        CliCmd::SpotifyWhoami => say(spotify_line(acc)),
+        _ => unreachable!("not a Spotify account command"),
+    }
+    Ok(())
+}
+
+fn spotify_line(acc: &SpotifyAccount) -> String {
+    match acc.username().filter(|_| acc.has_saved_login()) {
+        Some(name) => format!("Spotify: {name}"),
+        None if acc.has_saved_login() => "Spotify: zalogowany".to_string(),
+        None => "Spotify: niezalogowany".to_string(),
+    }
+}
 
 pub fn devices() -> anyhow::Result<()> {
     let names = Output::device_names();
@@ -222,12 +258,12 @@ pub async fn session(
     out.set_volume(settings.volume);
     let sink: Arc<dyn AudioSink> = out.clone();
     let fetcher = MediaFetcher::new(&settings.server_url)?;
-    let engine = Engine::start(
-        conn.clone(),
-        sink.clone(),
-        Arc::new(ServerFiles::new(fetcher, conn.clone())),
-        clock,
+    let spotify = spotify_account()?;
+    let sources = Sources::new(
+        ServerFiles::new(fetcher, conn.clone()),
+        SpotifyPlayback::new(spotify.clone()),
     );
+    let engine = Engine::start(conn.clone(), sink.clone(), Arc::new(sources), clock);
     say(format!(
         "Output: {device} at {} Hz. Type `help` for commands.",
         out.sample_rate()
@@ -324,6 +360,7 @@ pub async fn session(
             &mut settings,
             &settings_path,
             &mut last_results,
+            &spotify,
         )
         .await
         {
@@ -335,6 +372,7 @@ pub async fn session(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // plain REPL state, not worth a struct yet
 async fn run_command(
     cmd: CliCmd,
     conn: &Connection,
@@ -343,6 +381,7 @@ async fn run_command(
     settings: &mut Settings,
     settings_path: &std::path::Path,
     last_results: &mut Vec<Track>,
+    spotify: &SpotifyAccount,
 ) -> anyhow::Result<()> {
     let current = || {
         conn.session()
@@ -358,10 +397,13 @@ async fn run_command(
     };
     match cmd {
         CliCmd::Search { source, query } => {
-            let tracks = conn
-                .search(source, query)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let tracks = if source == Source::Spotify {
+                webapi::search(spotify, &webapi::http_client()?, &query, 10).await?
+            } else {
+                conn.search(source, query)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e.message))?
+            };
             if tracks.is_empty() {
                 say("No results.");
             }
@@ -390,10 +432,20 @@ async fn run_command(
             .await?;
         }
         CliCmd::Url(url) => {
-            let (tracks, truncated) = conn
-                .resolve(url)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let (tracks, truncated) = if is_spotify_url(&url) {
+                // Spotify links are expanded here, with the user's own login.
+                let link: SpotifyLink = parse_spotify_link(&url).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "nieobsługiwany link Spotify; dla spotify.link otwórz link w \
+                         przeglądarce i wklej pełny adres (utwór, album lub playlista)"
+                    )
+                })?;
+                expand(spotify, &link, MAX_COLLECTION).await?
+            } else {
+                conn.resolve(url)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e.message))?
+            };
             let n = tracks.len();
             send(Command::Add {
                 tracks,
@@ -420,7 +472,11 @@ async fn run_command(
             Some(state) => print_queue(state),
             None => say("Not in a session."),
         },
+        CliCmd::SpotifyLogin | CliCmd::SpotifyLogout | CliCmd::SpotifyWhoami => {
+            spotify_account_command(spotify, &cmd).await?
+        }
         CliCmd::Status => {
+            say(spotify_line(spotify));
             let st = conn.status().borrow().clone();
             say(format!("connection: {}", status_text(&st)));
             {

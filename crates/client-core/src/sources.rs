@@ -6,6 +6,7 @@ use plulistentogether_protocol::{Source, Track};
 use crate::audio::PcmSource;
 use crate::audio::file::{MediaFetcher, decode_from};
 use crate::connection::Connection;
+use crate::spotify::playback::SpotifyPlayback;
 
 /// Opens a track so that frame 0 of the returned source is the track's
 /// position `start_ms`.
@@ -15,7 +16,7 @@ pub trait SourceFactory: Send + Sync {
 }
 
 /// YouTube and SoundCloud: files the server downloaded, fetched from `/media`.
-/// Spotify arrives with the next version of the client.
+/// Spotify is not served by the server; see [`Sources`].
 pub struct ServerFiles {
     fetcher: MediaFetcher,
     conn: Connection,
@@ -31,7 +32,7 @@ impl ServerFiles {
 impl SourceFactory for ServerFiles {
     async fn open(&self, track: &Track, start_ms: u64) -> Result<Box<dyn PcmSource>, String> {
         if track.source == Source::Spotify {
-            return Err("Spotify playback arrives in the next version".into());
+            return Err("Spotify tracks are played by `Sources`, not `ServerFiles`".into());
         }
         let token = self
             .conn
@@ -47,5 +48,27 @@ impl SourceFactory for ServerFiles {
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("{e:#}"))?;
         Ok(Box::new(source))
+    }
+}
+
+/// Everything the engine can play: server files plus Spotify through librespot.
+pub struct Sources {
+    pub files: ServerFiles,
+    pub spotify: SpotifyPlayback,
+}
+
+impl Sources {
+    pub fn new(files: ServerFiles, spotify: SpotifyPlayback) -> Sources {
+        Sources { files, spotify }
+    }
+}
+
+#[async_trait]
+impl SourceFactory for Sources {
+    async fn open(&self, track: &Track, start_ms: u64) -> Result<Box<dyn PcmSource>, String> {
+        match track.source {
+            Source::Spotify => self.spotify.open(&track.id, start_ms).await,
+            _ => self.files.open(track, start_ms).await,
+        }
     }
 }
