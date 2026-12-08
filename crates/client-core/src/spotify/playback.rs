@@ -161,7 +161,9 @@ impl SpotifyPlayback {
                 tokio::select! {
                     ev = events.recv() => match ev {
                         None => break,
-                        Some(PlayerEvent::Playing { .. }) => settle(Ok(())),
+                        // `Playing` comes before any audio is decoded; the
+                        // source is ready only once 200 ms are buffered (tick
+                        // below), so the mixer doesn't start on an empty ring.
                         Some(PlayerEvent::Unavailable { .. }) => {
                             settle(Err("utwór niedostępny na tym koncie Spotify".into()))
                         }
