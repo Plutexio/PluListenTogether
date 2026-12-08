@@ -147,7 +147,10 @@ mod tests {
         assert!(!acc.has_saved_login());
         assert_eq!(acc.username(), None);
         let err = acc.session().await.err().unwrap();
-        assert!(err.to_string().contains("not logged in to Spotify"), "{err}");
+        assert!(
+            err.to_string().contains("not logged in to Spotify"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

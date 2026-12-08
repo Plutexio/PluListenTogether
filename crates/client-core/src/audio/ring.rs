@@ -14,6 +14,19 @@ pub struct RingProducer {
     done: Arc<AtomicBool>,
 }
 
+/// Ends the stream like [`RingProducer::finish`], from a handle that can
+/// live elsewhere (e.g. an event task while the producer sits in a sink).
+#[derive(Clone)]
+pub struct RingFinisher {
+    done: Arc<AtomicBool>,
+}
+
+impl RingFinisher {
+    pub fn finish(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+}
+
 pub struct RingSource {
     rx: Consumer<f32>,
     done: Arc<AtomicBool>,
@@ -60,6 +73,12 @@ impl RingProducer {
             }
         }
         true
+    }
+
+    pub fn finisher(&self) -> RingFinisher {
+        RingFinisher {
+            done: self.done.clone(),
+        }
     }
 
     pub fn is_abandoned(&self) -> bool {
@@ -130,5 +149,20 @@ mod tests {
         drop(s);
         assert!(!p.push_blocking(&[1.0; 8]));
         assert!(p.is_abandoned());
+    }
+}
+
+#[cfg(test)]
+mod finisher_tests {
+    use super::*;
+
+    #[test]
+    fn finisher_ends_the_stream_from_elsewhere() {
+        let (p, s) = channel(4, 44100);
+        let fin = p.finisher();
+        assert!(!s.finished());
+        fin.finish();
+        assert!(s.finished());
+        drop(p);
     }
 }
