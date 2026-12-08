@@ -1,0 +1,64 @@
+{
+  "tracks": {
+    "href": "https://api.spotify.com/v1/search?query=daft+punk&type=track&market=PL&offset=0&limit=3",
+    "limit": 3,
+    "offset": 0,
+    "total": 3,
+    "items": [
+      {
+        "id": "2Foc5Q5nqNiosCNqttzHof",
+        "name": "Get Lucky (feat. Pharrell Williams & Nile Rodgers)",
+        "duration_ms": 369626,
+        "is_playable": true,
+        "type": "track",
+        "uri": "spotify:track:2Foc5Q5nqNiosCNqttzHof",
+        "artists": [
+          { "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "type": "artist" },
+          { "id": "2RdwBSPQiwcmiDo9kixcl8", "name": "Pharrell Williams", "type": "artist" }
+        ],
+        "album": {
+          "id": "4m2880jivSbbyEGAKfITCa",
+          "name": "Random Access Memories",
+          "images": [
+            { "url": "https://i.scdn.co/image/ab67616d0000b2739b9b36b0e22870b9f542d937", "height": 640, "width": 640 },
+            { "url": "https://i.scdn.co/image/ab67616d00001e029b9b36b0e22870b9f542d937", "height": 300, "width": 300 }
+          ]
+        }
+      },
+      {
+        "id": "0DiWol3AO6WpXZgp0goxAV",
+        "name": "One More Time",
+        "duration_ms": 320357,
+        "is_playable": true,
+        "type": "track",
+        "uri": "spotify:track:0DiWol3AO6WpXZgp0goxAV",
+        "artists": [
+          { "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "type": "artist" }
+        ],
+        "album": {
+          "id": "2noRn2Aes5aoNVsU6iWThc",
+          "name": "Discovery",
+          "images": []
+        }
+      },
+      {
+        "id": "3TO7bbrUKrOSPGRTB5MeCz",
+        "name": "Region Locked Song",
+        "duration_ms": 200000,
+        "is_playable": false,
+        "type": "track",
+        "uri": "spotify:track:3TO7bbrUKrOSPGRTB5MeCz",
+        "artists": [
+          { "id": "4tZwfgrHOc3mvqYlEYSvVi", "name": "Daft Punk", "type": "artist" }
+        ],
+        "album": {
+          "id": "2noRn2Aes5aoNVsU6iWThc",
+          "name": "Discovery",
+          "images": [
+            { "url": "https://i.scdn.co/image/ab67616d0000b273aaaa", "height": 640, "width": 640 }
+          ]
+        }
+      }
+    ]
+  }
+}
