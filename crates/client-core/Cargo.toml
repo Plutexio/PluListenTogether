@@ -9,6 +9,7 @@ license.workspace = true
 anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
+plulistentogether-protocol = { version = "0.1.0", path = "../protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"
 tracing = "0.1.44"

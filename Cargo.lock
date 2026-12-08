@@ -1167,6 +1167,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "plulistentogether-protocol",
  "serde",
  "tempfile",
  "toml",
