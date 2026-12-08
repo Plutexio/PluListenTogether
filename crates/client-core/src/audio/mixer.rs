@@ -371,6 +371,12 @@ impl Mixer {
         self.next = self.activate(s);
     }
 
+    pub fn clear_next(&mut self) {
+        if let Some(old) = self.next.take() {
+            self.retire(old, false);
+        }
+    }
+
     pub fn clear(&mut self) {
         if let Some(old) = self.current.take() {
             self.retire(old, false);
@@ -593,6 +599,18 @@ mod tests {
             0,
             "a finished source is not an underrun"
         );
+    }
+
+    #[test]
+    fn cleared_next_never_starts() {
+        let mut m = Mixer::new(OUT_RATE, BLOCK);
+        let (cur, _) = CounterSource::new(OUT_RATE, 1.0, Some(24_000));
+        let (next, _) = CounterSource::new(OUT_RATE, 1.0, None);
+        m.set_current(sched(1, cur, 0));
+        m.set_next(sched(2, next, 1_000 * MS));
+        m.clear_next();
+        let out = run(&mut m, 0, 110);
+        assert!(out[24_000..].iter().all(|&v| v == 0.0));
     }
 
     #[test]

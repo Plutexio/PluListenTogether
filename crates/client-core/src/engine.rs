@@ -216,9 +216,20 @@ impl Worker {
         if self.desired_current != Some(key) {
             self.change_current(current, server_now);
         }
+        let next_key = target.next.as_ref().map(|n| (n.entry, n.anchor));
+        if self.desired_next.is_some() && next_key != self.desired_next {
+            // The upcoming track was removed, moved or replaced: the mixer
+            // must not start it at the end of this one.
+            if self.next_scheduled.is_some() {
+                self.sink.clear_next();
+            }
+            self.next_gen += 1;
+            self.desired_next = None;
+            self.next_scheduled = None;
+        }
         if self.current_settled
             && let Some(next) = target.next
-            && self.desired_next != Some((next.entry, next.anchor))
+            && self.desired_next != next_key
         {
             self.open_next(next);
         }

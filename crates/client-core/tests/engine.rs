@@ -19,6 +19,7 @@ use tokio::time::{sleep, timeout};
 enum Call {
     Current { id: u64, start_ns: i64 },
     Next { id: u64, start_ns: i64 },
+    ClearNext,
     Stop,
 }
 
@@ -57,6 +58,9 @@ impl AudioSink for FakeSink {
             id: s.id,
             start_ns: s.start_ns,
         });
+    }
+    fn clear_next(&self) {
+        self.calls.lock().unwrap().push(Call::ClearNext);
     }
     fn stop(&self) {
         self.calls.lock().unwrap().push(Call::Stop);
@@ -358,5 +362,33 @@ async fn next_track_is_preloaded_and_promoted_without_reopening() {
     .await;
     sleep(Duration::from_millis(1200)).await;
     assert_eq!(b.factory.opens().len(), 2, "{:?}", b.factory.opens());
+    assert_eq!(b.sink.currents(), 1);
+}
+
+#[tokio::test]
+async fn removed_next_is_cleared_from_the_mixer() {
+    let server = start_server().await;
+    let a = client(server.ws_url(), true, "ala", None).await;
+    let b = client(server.ws_url(), false, "bob", None).await;
+    a.conn
+        .command(Command::Add {
+            tracks: vec![
+                track(Source::Youtube, "first", 20_000),
+                track(Source::Youtube, "second", 120_000),
+            ],
+            next: false,
+        })
+        .await
+        .unwrap();
+    until("next scheduled", || {
+        b.sink.count(|c| matches!(c, Call::Next { .. })) == 1
+    })
+    .await;
+    // Someone removes the upcoming track: the mixer must not start it.
+    a.conn.command(Command::Remove { entry: 2 }).await.unwrap();
+    until("next cleared", || {
+        b.sink.count(|c| matches!(c, Call::ClearNext)) == 1
+    })
+    .await;
     assert_eq!(b.sink.currents(), 1);
 }

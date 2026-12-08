@@ -25,6 +25,8 @@ pub trait AudioSink: Send + Sync {
     fn sample_rate(&self) -> u32;
     fn schedule_current(&self, s: Scheduled);
     fn schedule_next(&self, s: Scheduled);
+    /// Forgets the queued next source, if any.
+    fn clear_next(&self);
     fn stop(&self);
     fn set_volume(&self, v: f32);
     fn set_offset_ms(&self, ms: i32);
@@ -34,6 +36,7 @@ pub trait AudioSink: Send + Sync {
 enum Cmd {
     Current(Scheduled),
     Next(Scheduled),
+    ClearNext,
     Stop,
 }
 
@@ -179,6 +182,9 @@ impl AudioSink for Output {
     fn schedule_next(&self, s: Scheduled) {
         self.send(Cmd::Next(s));
     }
+    fn clear_next(&self) {
+        self.send(Cmd::ClearNext);
+    }
     fn stop(&self) {
         self.send(Cmd::Stop);
     }
@@ -235,6 +241,7 @@ fn build_stream(
                     match cmd {
                         Cmd::Current(s) => mixer.set_current(s),
                         Cmd::Next(s) => mixer.set_next(s),
+                        Cmd::ClearNext => mixer.clear_next(),
                         Cmd::Stop => mixer.clear(),
                     }
                 }
