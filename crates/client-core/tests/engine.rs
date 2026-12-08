@@ -320,3 +320,43 @@ async fn disconnect_keeps_playing() {
     assert_eq!(b.factory.opens().len(), 1);
     assert_eq!(b.sink.currents(), 1);
 }
+
+#[tokio::test]
+async fn next_track_is_preloaded_and_promoted_without_reopening() {
+    let server = start_server().await;
+    let a = client(server.ws_url(), true, "ala", None).await;
+    let b = client(server.ws_url(), false, "bob", None).await;
+    a.conn
+        .command(Command::Add {
+            tracks: vec![
+                track(Source::Youtube, "first", 3_000),
+                track(Source::Youtube, "second", 120_000),
+            ],
+            next: false,
+        })
+        .await
+        .unwrap();
+    // The second track is opened from 0 and scheduled as "next" right away
+    // (it is within the preload window).
+    until("next scheduled", || {
+        b.sink.count(|c| matches!(c, Call::Next { .. })) == 1
+    })
+    .await;
+    assert_eq!(b.factory.opens()[1].0, "second");
+    assert_eq!(b.factory.opens()[1].1, 0);
+    // After the first track ends the server moves on; we must not reopen.
+    until("server moved on", || {
+        matches!(
+            b.conn
+                .session()
+                .borrow()
+                .as_ref()
+                .map(|s| s.playback.clone()),
+            Some(Playback::Playing { entry: 2, .. })
+        )
+    })
+    .await;
+    sleep(Duration::from_millis(1200)).await;
+    assert_eq!(b.factory.opens().len(), 2, "{:?}", b.factory.opens());
+    assert_eq!(b.sink.currents(), 1);
+}
