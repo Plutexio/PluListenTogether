@@ -67,6 +67,10 @@ impl Session {
         }
     }
 
+    pub fn has_member(&self, id: MemberId) -> bool {
+        self.members.iter().any(|m| m.id == id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
