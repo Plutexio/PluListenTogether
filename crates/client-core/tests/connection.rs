@@ -164,10 +164,10 @@ async fn clock_converges_locally() {
         .await
         .unwrap();
     let server_time = loop {
-        if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) = ws.next().await {
-            if let ServerMsg::Pong { server_time, .. } = serde_json::from_str(&t).unwrap() {
-                break server_time;
-            }
+        if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) = ws.next().await
+            && let ServerMsg::Pong { server_time, .. } = serde_json::from_str(&t).unwrap()
+        {
+            break server_time;
         }
     };
     let t1 = clock.now_ns();
