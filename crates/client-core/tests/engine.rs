@@ -190,12 +190,20 @@ async fn late_join_starts_mid_track() {
     let server = start_server().await;
     let a = client(server.ws_url(), true, "ala", None).await;
     add_yt(&a.conn).await;
+    let added = std::time::Instant::now();
     sleep(Duration::from_secs(3)).await;
     let b = client(server.ws_url(), false, "bob", None).await;
     until("B to open", || !b.factory.opens().is_empty()).await;
+    let elapsed = added.elapsed().as_millis() as u64;
     let (id, start) = b.factory.opens()[0].clone();
     assert_eq!(id, "yt");
-    assert!((3000..=3800).contains(&start), "opened at {start} ms");
+    // The position when B opened: time since the add, minus the server's
+    // start lead (250 ms), plus the open margin (400 ms). B's own join time
+    // varies (slow CI machines), so the upper bound follows the clock.
+    assert!(
+        (3000..=elapsed + 150 + 100).contains(&start),
+        "opened at {start} ms, {elapsed} ms after the add"
+    );
     until("B to schedule", || b.sink.currents() == 1).await;
 }
 
