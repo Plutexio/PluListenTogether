@@ -1,6 +1,7 @@
 //! PluListenTogether client core: connection, clock sync and audio engine.
 
 pub mod clock;
+pub mod connection;
 pub mod logging;
 pub mod paths;
 pub mod settings;
