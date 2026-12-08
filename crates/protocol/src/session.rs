@@ -28,10 +28,19 @@ pub struct QueueEntry {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Playback {
     Idle,
-    Playing { entry: EntryId, anchor: ServerTime },
-    Paused { entry: EntryId, position_ms: u64 },
+    Playing {
+        entry: EntryId,
+        anchor: ServerTime,
+    },
+    Paused {
+        entry: EntryId,
+        position_ms: u64,
+    },
     /// Waiting for the file of `entry` to finish downloading.
-    Waiting { entry: EntryId, position_ms: u64 },
+    Waiting {
+        entry: EntryId,
+        position_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

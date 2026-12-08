@@ -6,26 +6,52 @@ use crate::{EntryId, MemberId, MemberStatus, ServerTime, SessionState, Source, T
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    Add { tracks: Vec<Track>, next: bool },
-    Remove { entry: EntryId },
-    Move { entry: EntryId, to: usize },
-    PlayNow { entry: EntryId },
+    Add {
+        tracks: Vec<Track>,
+        next: bool,
+    },
+    Remove {
+        entry: EntryId,
+    },
+    Move {
+        entry: EntryId,
+        to: usize,
+    },
+    PlayNow {
+        entry: EntryId,
+    },
     Play,
     Pause,
-    Seek { position_ms: u64 },
+    Seek {
+        position_ms: u64,
+    },
     /// Ignored if `from` is no longer the current entry, so two people
     /// skipping at once skip one track.
-    Skip { from: EntryId },
-    Previous { from: EntryId },
+    Skip {
+        from: EntryId,
+    },
+    Previous {
+        from: EntryId,
+    },
 }
 
 /// Something worth telling the users. The text is formatted by the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Notice {
-    CannotPlay { nick: String, title: String, reason: String },
-    DownloadFailed { title: String, reason: String },
-    Truncated { added: usize, total: usize },
+    CannotPlay {
+        nick: String,
+        title: String,
+        reason: String,
+    },
+    DownloadFailed {
+        title: String,
+        reason: String,
+    },
+    Truncated {
+        added: usize,
+        total: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,48 +83,107 @@ pub struct ErrorInfo {
 
 impl ErrorInfo {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        ErrorInfo { code, message: message.into() }
+        ErrorInfo {
+            code,
+            message: message.into(),
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Hello { protocol: u32 },
-    CreateSession { server_key: String, name: String, password: String, nick: String },
-    JoinSession { name: String, password: String, nick: String },
-    Ping { client_time: i64 },
-    Command { request_id: u64, command: Command },
-    Status { status: MemberStatus },
+    Hello {
+        protocol: u32,
+    },
+    CreateSession {
+        server_key: String,
+        name: String,
+        password: String,
+        nick: String,
+    },
+    JoinSession {
+        name: String,
+        password: String,
+        nick: String,
+    },
+    Ping {
+        client_time: i64,
+    },
+    Command {
+        request_id: u64,
+        command: Command,
+    },
+    Status {
+        status: MemberStatus,
+    },
     RequestState,
-    Search { request_id: u64, source: Source, query: String },
-    Resolve { request_id: u64, url: String },
+    Search {
+        request_id: u64,
+        source: Source,
+        query: String,
+    },
+    Resolve {
+        request_id: u64,
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    Welcome { protocol: u32 },
-    Joined { member_id: MemberId, media_token: String, state: SessionState },
-    State { state: SessionState },
-    Pong { client_time: i64, server_time: ServerTime },
-    CommandResult { request_id: u64, error: Option<ErrorInfo> },
-    SearchResults { request_id: u64, tracks: Vec<Track> },
-    Resolved { request_id: u64, tracks: Vec<Track>, truncated: bool },
-    RequestFailed { request_id: u64, error: ErrorInfo },
-    Notice { notice: Notice },
-    Error { error: ErrorInfo },
+    Welcome {
+        protocol: u32,
+    },
+    Joined {
+        member_id: MemberId,
+        media_token: String,
+        state: SessionState,
+    },
+    State {
+        state: SessionState,
+    },
+    Pong {
+        client_time: i64,
+        server_time: ServerTime,
+    },
+    CommandResult {
+        request_id: u64,
+        error: Option<ErrorInfo>,
+    },
+    SearchResults {
+        request_id: u64,
+        tracks: Vec<Track>,
+    },
+    Resolved {
+        request_id: u64,
+        tracks: Vec<Track>,
+        truncated: bool,
+    },
+    RequestFailed {
+        request_id: u64,
+        error: ErrorInfo,
+    },
+    Notice {
+        notice: Notice,
+    },
+    Error {
+        error: ErrorInfo,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Playback, Prep, QueueEntry, Member};
+    use crate::{Member, Playback, Prep, QueueEntry};
     use serde_json::json;
 
     #[test]
     fn command_json_shape() {
-        let msg = ClientMsg::Command { request_id: 7, command: Command::Skip { from: 3 } };
+        let msg = ClientMsg::Command {
+            request_id: 7,
+            command: Command::Skip { from: 3 },
+        };
         assert_eq!(
             serde_json::to_value(&msg).unwrap(),
             json!({"type":"command","request_id":7,"command":{"type":"skip","from":3}})
@@ -108,7 +193,11 @@ mod tests {
     #[test]
     fn playback_json_shape() {
         assert_eq!(
-            serde_json::to_value(Playback::Playing { entry: 1, anchor: 5000 }).unwrap(),
+            serde_json::to_value(Playback::Playing {
+                entry: 1,
+                anchor: 5000
+            })
+            .unwrap(),
             json!({"state":"playing","entry":1,"anchor":5000})
         );
     }
@@ -132,13 +221,21 @@ mod tests {
                 id: 1,
                 track: track(),
                 added_by: "ala".into(),
-                prep: Prep::Preparing { progress: Some(0.5) },
+                prep: Prep::Preparing {
+                    progress: Some(0.5),
+                },
             }],
-            playback: Playback::Waiting { entry: 1, position_ms: 0 },
+            playback: Playback::Waiting {
+                entry: 1,
+                position_ms: 0,
+            },
             members: vec![Member {
                 id: 1,
                 nick: "ala".into(),
-                status: MemberStatus::CannotPlay { entry: 1, reason: "r".into() },
+                status: MemberStatus::CannotPlay {
+                    entry: 1,
+                    reason: "r".into(),
+                },
             }],
         }
     }
@@ -148,20 +245,52 @@ mod tests {
         let err = ErrorInfo::new(ErrorCode::BadMessage, "no");
         let msgs = vec![
             ServerMsg::Welcome { protocol: 1 },
-            ServerMsg::Joined { member_id: 1, media_token: "tok".into(), state: state() },
+            ServerMsg::Joined {
+                member_id: 1,
+                media_token: "tok".into(),
+                state: state(),
+            },
             ServerMsg::State { state: state() },
-            ServerMsg::Pong { client_time: 1, server_time: 2 },
-            ServerMsg::CommandResult { request_id: 1, error: None },
-            ServerMsg::CommandResult { request_id: 1, error: Some(err.clone()) },
-            ServerMsg::SearchResults { request_id: 2, tracks: vec![track()] },
-            ServerMsg::Resolved { request_id: 3, tracks: vec![track()], truncated: true },
-            ServerMsg::RequestFailed { request_id: 4, error: err.clone() },
-            ServerMsg::Notice { notice: Notice::Truncated { added: 1, total: 2 } },
-            ServerMsg::Notice {
-                notice: Notice::CannotPlay { nick: "n".into(), title: "t".into(), reason: "r".into() },
+            ServerMsg::Pong {
+                client_time: 1,
+                server_time: 2,
+            },
+            ServerMsg::CommandResult {
+                request_id: 1,
+                error: None,
+            },
+            ServerMsg::CommandResult {
+                request_id: 1,
+                error: Some(err.clone()),
+            },
+            ServerMsg::SearchResults {
+                request_id: 2,
+                tracks: vec![track()],
+            },
+            ServerMsg::Resolved {
+                request_id: 3,
+                tracks: vec![track()],
+                truncated: true,
+            },
+            ServerMsg::RequestFailed {
+                request_id: 4,
+                error: err.clone(),
             },
             ServerMsg::Notice {
-                notice: Notice::DownloadFailed { title: "t".into(), reason: "r".into() },
+                notice: Notice::Truncated { added: 1, total: 2 },
+            },
+            ServerMsg::Notice {
+                notice: Notice::CannotPlay {
+                    nick: "n".into(),
+                    title: "t".into(),
+                    reason: "r".into(),
+                },
+            },
+            ServerMsg::Notice {
+                notice: Notice::DownloadFailed {
+                    title: "t".into(),
+                    reason: "r".into(),
+                },
             },
             ServerMsg::Error { error: err },
         ];

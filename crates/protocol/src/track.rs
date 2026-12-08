@@ -28,6 +28,9 @@ pub struct Track {
 
 impl Track {
     pub fn track_ref(&self) -> TrackRef {
-        TrackRef { source: self.source, id: self.id.clone() }
+        TrackRef {
+            source: self.source,
+            id: self.id.clone(),
+        }
     }
 }
