@@ -85,7 +85,7 @@ ALSA development files, e.g. `libasound2-dev`).
 ```sh
 plt-cli devices                     # list the audio outputs
 plt-cli tone [--device NAME]        # 2 s of 440 Hz, to check the sound
-plt-cli spotify login               # browser login; saved, needed only once
+plt-cli spotify login               # two browser pages (playback, then search); saved, needed once
 plt-cli spotify whoami              # show the saved account (also: logout)
 plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room pw
 plt-cli --nick bob join room pw     # server, key and nick are remembered
@@ -111,6 +111,11 @@ creates a session needs the key. Inside a session type commands, one per line:
 
 Spotify credentials are stored in the `spotify/` folder next to them and never
 leave your computer; the server only sees track ids.
+
+Search goes through the PluListenTogether app in Spotify's developer
+dashboard (the client id librespot uses is rate limited on the Web API). The
+app is in development mode, so every account that wants to search must be
+added under its **User Management**; playback and links work without that.
 
 Settings and logs live in `%APPDATA%\PluListenTogether\` on Windows and in
 `~/.config/plulistentogether/` on Linux (`settings.toml` and `logs/`). Set

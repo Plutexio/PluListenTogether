@@ -4,5 +4,6 @@ pub mod account;
 pub mod links;
 pub mod playback;
 pub mod webapi;
+pub mod webauth;
 
 pub use account::SpotifyAccount;

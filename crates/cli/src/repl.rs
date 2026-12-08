@@ -32,7 +32,7 @@ pub fn spotify_account() -> anyhow::Result<SpotifyAccount> {
 pub async fn spotify_account_command(acc: &SpotifyAccount, cmd: &CliCmd) -> anyhow::Result<()> {
     match cmd {
         CliCmd::SpotifyLogin => {
-            say("Otwieram przeglądarkę…");
+            say("Otwieram przeglądarkę (dwie strony po kolei: odtwarzanie, potem wyszukiwanie)…");
             let name = acc.login_interactive().await?;
             say(format!("Zalogowano do Spotify jako {name}"));
         }
@@ -47,10 +47,15 @@ pub async fn spotify_account_command(acc: &SpotifyAccount, cmd: &CliCmd) -> anyh
 }
 
 fn spotify_line(acc: &SpotifyAccount) -> String {
-    match acc.username().filter(|_| acc.has_saved_login()) {
+    let account = match acc.username().filter(|_| acc.has_saved_login()) {
         Some(name) => format!("Spotify: {name}"),
         None if acc.has_saved_login() => "Spotify: zalogowany".to_string(),
-        None => "Spotify: niezalogowany".to_string(),
+        None => return "Spotify: niezalogowany".to_string(),
+    };
+    if acc.web().has_login() {
+        account
+    } else {
+        format!("{account} (wyszukiwanie: zaloguj się ponownie)")
     }
 }
 

@@ -1,5 +1,6 @@
-//! Spotify search through the Web API (`/v1/search`), authorised with the
-//! librespot session's login5 token. Tokens are never logged.
+//! Spotify search through the Web API (`/v1/search`), authorised through the
+//! owner's own Spotify app ([`super::webauth`]): the librespot session's
+//! token is rate limited there. Tokens are never logged.
 
 use std::time::Duration;
 
@@ -58,12 +59,7 @@ pub async fn search(
     let limit = limit.clamp(1, 50).to_string();
     // One retry with a fresh token after a 401.
     for attempt in 0..2 {
-        let session = account.session().await?;
-        let token = session
-            .login5()
-            .auth_token()
-            .await
-            .map_err(|e| anyhow!("cannot get a Spotify token: {e}"))?;
+        let token = account.web().access_token(attempt > 0).await?;
         let resp = http
             .get("https://api.spotify.com/v1/search")
             .query(&[
@@ -72,7 +68,7 @@ pub async fn search(
                 ("limit", limit.as_str()),
                 ("market", "from_token"),
             ])
-            .bearer_auth(&token.access_token)
+            .bearer_auth(&token)
             .send()
             .await
             .context("Spotify search request failed")?;

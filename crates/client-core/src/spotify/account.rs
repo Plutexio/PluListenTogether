@@ -11,6 +11,7 @@ use librespot_core::session::Session;
 use librespot_oauth::OAuthClientBuilder;
 use tokio::sync::Mutex;
 
+use super::webauth::WebAuth;
 use crate::connection::install_crypto_provider;
 
 pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
@@ -28,6 +29,7 @@ struct Inner {
     config: SessionConfig,
     session: Mutex<Option<Session>>,
     username: StdMutex<Option<String>>,
+    web: WebAuth,
 }
 
 /// A cloneable handle to the user's Spotify login. Credentials live in `dir`
@@ -41,10 +43,11 @@ impl SpotifyAccount {
     pub fn new(dir: PathBuf) -> SpotifyAccount {
         SpotifyAccount {
             inner: Arc::new(Inner {
-                dir,
+                dir: dir.clone(),
                 config: SessionConfig::default(),
                 session: Mutex::new(None),
                 username: StdMutex::new(None),
+                web: WebAuth::new(&dir),
             }),
         }
     }
@@ -59,9 +62,22 @@ impl SpotifyAccount {
         self.cache().ok().and_then(|c| c.credentials()).is_some()
     }
 
+    /// The Web API login used for search (the owner's own Spotify app).
+    pub fn web(&self) -> &WebAuth {
+        &self.inner.web
+    }
+
+    /// Logs in twice, one browser page each: playback (librespot) and search
+    /// (the Web API app). Returns the Spotify user name.
+    pub async fn login_interactive(&self) -> anyhow::Result<String> {
+        let name = self.login_playback().await?;
+        self.inner.web.login_interactive().await?;
+        Ok(name)
+    }
+
     /// Opens the browser, waits for the redirect, connects and stores the
     /// reusable credentials. Returns the Spotify user name.
-    pub async fn login_interactive(&self) -> anyhow::Result<String> {
+    async fn login_playback(&self) -> anyhow::Result<String> {
         install_crypto_provider();
         let client_id = self.inner.config.client_id.clone();
         // The sync flow blocks on a local TCP listener, so keep it off the
@@ -127,6 +143,7 @@ impl SpotifyAccount {
             s.shutdown();
         }
         *self.inner.username.lock().unwrap() = None;
+        self.inner.web.logout().await?;
         let file = self.inner.dir.join("credentials.json");
         match std::fs::remove_file(&file) {
             Ok(()) => Ok(()),
