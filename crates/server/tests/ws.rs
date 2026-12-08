@@ -253,3 +253,23 @@ async fn join_errors_keep_the_connection() {
         matches!(c.recv().await.unwrap(), ServerMsg::Error { error } if error.code == ErrorCode::BadServerKey)
     );
 }
+
+#[tokio::test]
+async fn invalid_nick_does_not_create_the_session() {
+    let s = start(FakeFetcher::new()).await;
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::Hello { protocol: 1 }).await;
+    c.recv().await.unwrap();
+    let create = |nick: &str| ClientMsg::CreateSession {
+        server_key: KEY.into(),
+        name: "wieczór".into(),
+        password: "pw".into(),
+        nick: nick.into(),
+    };
+    c.send(&create("   ")).await;
+    assert!(
+        matches!(c.recv().await.unwrap(), ServerMsg::Error { error } if error.code == ErrorCode::InvalidName)
+    );
+    c.send(&create("ala")).await;
+    assert!(matches!(c.recv().await.unwrap(), ServerMsg::Joined { .. }));
+}

@@ -79,9 +79,11 @@ pub async fn handle(mut socket: WebSocket, state: AppState) {
                 };
                 match on_message(msg, &mut conn, &state, &out_tx).await {
                     Step::Reply(replies) => {
+                        let mut open = true;
                         for r in replies {
-                            if !send(&mut socket, &r).await { break }
+                            if !send(&mut socket, &r).await { open = false; break }
                         }
+                        if !open { break }
                     }
                     Step::ReplyAndClose(r) => {
                         send(&mut socket, &r).await;
@@ -211,6 +213,11 @@ async fn on_message(
                 nick,
             },
         ) => {
+            // Check the nick first: a session created for a join that then
+            // fails would block its name until it expires.
+            if let Err(error) = clean_nick(&nick) {
+                return one(ServerMsg::Error { error });
+            }
             let joinable = state.registry.create(&server_key, &name, &password).await;
             one(enter(joinable, &nick, conn).await)
         }

@@ -179,8 +179,15 @@ impl Session {
                 if tracks.is_empty() {
                     return Ok(out);
                 }
-                if self.queue.len() + tracks.len() > MAX_QUEUE {
+                let overflow = (self.queue.len() + tracks.len()).saturating_sub(MAX_QUEUE);
+                if overflow > self.played_count() {
                     return Err(ErrorInfo::new(ErrorCode::QueueFull, "the queue is full"));
+                }
+                // Make room by forgetting the oldest already played entries, so
+                // a long session never fills up with its own history.
+                if overflow > 0 {
+                    self.queue.drain(..overflow);
+                    self.dirty = true;
                 }
                 let nick = self
                     .members
@@ -322,6 +329,18 @@ impl Session {
             }
         }
         Ok(out)
+    }
+
+    /// How many entries at the front of the queue were already played: those
+    /// before the current one, or, when idle, up to the last one played.
+    fn played_count(&self) -> usize {
+        match self.current() {
+            Some(c) => self.index_of(c).unwrap_or(0),
+            None => self
+                .last_played
+                .and_then(|id| self.index_of(id))
+                .map_or(0, |i| i + 1),
+        }
     }
 
     fn set_playback(&mut self, p: Playback) {
@@ -560,6 +579,35 @@ mod tests {
                 total: 150
             }]
         );
+    }
+
+    #[test]
+    fn full_queue_drops_oldest_played_entries() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        for chunk in 0..10 {
+            let tracks = (0..100)
+                .map(|i| sp(&format!("{chunk}-{i}"), 1000))
+                .collect();
+            add(&mut s, m, tracks);
+        }
+        let q = s.snapshot().queue;
+        let (first, current) = (q[0].id, q[500].id);
+        s.apply(m, Command::PlayNow { entry: current }, 0).unwrap();
+        s.apply(
+            m,
+            Command::Add {
+                tracks: vec![sp("x", 1)],
+                next: false,
+            },
+            0,
+        )
+        .unwrap();
+        let snap = s.snapshot();
+        assert_eq!(snap.queue.len(), 1000);
+        assert!(snap.queue.iter().all(|e| e.id != first));
+        assert_eq!(snap.queue.last().unwrap().track.id, "x");
+        assert!(matches!(snap.playback, Playback::Playing { entry, .. } if entry == current));
     }
 
     #[test]
