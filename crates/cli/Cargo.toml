@@ -1,0 +1,12 @@
+[package]
+name = "plulistentogether-cli"
+description = "PluListenTogether: console test client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "plt-cli"
+path = "src/main.rs"
+
+[dependencies]
