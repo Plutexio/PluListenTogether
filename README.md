@@ -112,4 +112,4 @@ Settings and logs live in `%APPDATA%\PluListenTogether\` on Windows and in
 
 ## License
 
-GPL-3.0-or-later.
+MIT, see [LICENSE](LICENSE).

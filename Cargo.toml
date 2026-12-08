@@ -5,7 +5,7 @@ members = ["crates/protocol", "crates/server", "crates/client-core", "crates/cli
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT"
 
 [profile.release]
 lto = "thin"
