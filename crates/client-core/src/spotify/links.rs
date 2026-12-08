@@ -276,7 +276,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a logged-in Spotify account and PLT_TEST_SPOTIFY_PLAYLIST"]
     async fn live_expand_playlist_skips_non_tracks() {
-        let uri = std::env::var("PLT_TEST_SPOTIFY_PLAYLIST").expect("PLT_TEST_SPOTIFY_PLAYLIST");
+        let Ok(uri) = std::env::var("PLT_TEST_SPOTIFY_PLAYLIST") else {
+            eprintln!("skipped: set PLT_TEST_SPOTIFY_PLAYLIST to a playlist link");
+            return;
+        };
         let link = parse_spotify_link(&uri).unwrap();
         let (tracks, _) = expand(&live_account(), &link, 100).await.unwrap();
         assert!(!tracks.is_empty());

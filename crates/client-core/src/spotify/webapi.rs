@@ -131,7 +131,7 @@ mod tests {
     async fn live_search() {
         let dir = crate::paths::config_dir().unwrap().join("spotify");
         let acc = crate::spotify::SpotifyAccount::new(dir);
-        let http = reqwest::Client::new();
+        let http = http_client().unwrap();
         // A 403 or 429 here means the shared client id is blocked from the
         // Web API: report it, the fallback is the owner's own Spotify app.
         let found = search(&acc, &http, "daft punk", 5).await.unwrap();
