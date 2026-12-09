@@ -16,6 +16,8 @@ pub struct Settings {
     /// Extra playback delay per output device name, in milliseconds.
     pub latency_offsets_ms: BTreeMap<String, i32>,
     pub volume: f32,
+    /// Even out YouTube and SoundCloud loudness to Spotify's level.
+    pub normalize_volume: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             output_device: None,
             latency_offsets_ms: BTreeMap::new(),
             volume: 1.0,
+            normalize_volume: true,
         }
     }
 }

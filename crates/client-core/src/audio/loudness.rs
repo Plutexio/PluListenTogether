@@ -107,6 +107,13 @@ pub struct LoudnessStore {
 }
 
 impl LoudnessStore {
+    /// The store shared by the whole process (sessions come and go; the
+    /// measurements stay, in memory).
+    pub fn global() -> LoudnessStore {
+        static GLOBAL: std::sync::OnceLock<LoudnessStore> = std::sync::OnceLock::new();
+        GLOBAL.get_or_init(LoudnessStore::new).clone()
+    }
+
     pub fn new() -> LoudnessStore {
         LoudnessStore::default()
     }

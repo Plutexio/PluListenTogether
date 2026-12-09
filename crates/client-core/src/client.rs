@@ -97,6 +97,7 @@ impl ListenClient {
         sink.set_volume(settings.volume);
         let conn = Connection::start(settings.server_url.clone(), join, clock);
         let factory = factory(settings, &conn, &spotify)?;
+        factory.set_normalize(settings.normalize_volume);
         let engine = Engine::start(conn.clone(), sink.clone(), factory.clone(), clock);
         Ok(ListenClient {
             conn,
@@ -140,6 +141,12 @@ impl ListenClient {
     pub fn set_volume(&self, v: f32) {
         self.volume.store(v.to_bits(), Ordering::Relaxed);
         self.sink.set_volume(v);
+    }
+
+    /// Evens out YouTube/SoundCloud loudness (on) or plays them as they are.
+    /// Takes effect on the playing track with a smooth ramp.
+    pub fn set_normalize(&self, on: bool) {
+        self.factory.set_normalize(on);
     }
 
     pub fn set_offset_ms(&self, ms: i32) {

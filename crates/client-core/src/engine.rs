@@ -1,13 +1,15 @@
 //! Turns the shared session state into "what to play and from when".
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use plulistentogether_protocol::{
-    EntryId, MemberStatus, Playback, Prep, ServerTime, SessionState, Track,
+    EntryId, MemberStatus, Playback, Prep, ServerTime, SessionState, Source, Track,
 };
 use tokio::sync::mpsc;
 
+use crate::PREFETCH_AHEAD;
 use crate::audio::PcmSource;
 use crate::audio::mixer::Scheduled;
 use crate::audio::output::AudioSink;
@@ -112,6 +114,7 @@ impl Engine {
             current_gen: 0,
             next_gen: 0,
             sink_active: false,
+            prefetched: HashSet::new(),
         };
         let task = tokio::spawn(worker.run(rx));
         Engine { last, sink, task }
@@ -155,6 +158,8 @@ struct Worker {
     current_gen: u64,
     next_gen: u64,
     sink_active: bool,
+    /// Entries `factory.prefetch` was already called for.
+    prefetched: HashSet<EntryId>,
 }
 
 impl Worker {
@@ -195,6 +200,7 @@ impl Worker {
         let Some(server_now) = self.server_now() else {
             return;
         };
+        self.prefetch_ahead(&state);
         let target = plan(&state, server_now);
         *self.last.lock().unwrap() = target.clone();
 
@@ -232,6 +238,32 @@ impl Worker {
             && self.desired_next != next_key
         {
             self.open_next(next);
+        }
+    }
+
+    /// Asks the factory to fetch and measure the next few files, once each.
+    fn prefetch_ahead(&mut self, state: &SessionState) {
+        let current = match state.playback {
+            Playback::Idle => return,
+            Playback::Playing { entry, .. }
+            | Playback::Paused { entry, .. }
+            | Playback::Waiting { entry, .. } => entry,
+        };
+        let Some(idx) = state.queue.iter().position(|e| e.id == current) else {
+            return;
+        };
+        self.prefetched
+            .retain(|id| state.queue.iter().any(|e| e.id == *id));
+        let wanted: Vec<_> = state.queue[idx + 1..]
+            .iter()
+            .filter(|e| matches!(e.prep, Prep::Ready) && e.track.source != Source::Spotify)
+            .take(PREFETCH_AHEAD)
+            .filter(|e| self.prefetched.insert(e.id))
+            .map(|e| e.track.clone())
+            .collect();
+        for track in wanted {
+            let factory = self.factory.clone();
+            tokio::spawn(async move { factory.prefetch(&track).await });
         }
     }
 

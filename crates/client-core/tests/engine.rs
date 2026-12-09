@@ -92,6 +92,7 @@ impl PcmSource for Silence {
 #[derive(Default)]
 struct FakeFactory {
     opens: Mutex<Vec<(String, u64)>>,
+    prefetches: Mutex<Vec<String>>,
     fail: Mutex<Option<String>>,
 }
 
@@ -99,10 +100,17 @@ impl FakeFactory {
     fn opens(&self) -> Vec<(String, u64)> {
         self.opens.lock().unwrap().clone()
     }
+    fn prefetches(&self) -> Vec<String> {
+        self.prefetches.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl SourceFactory for FakeFactory {
+    async fn prefetch(&self, track: &Track) {
+        self.prefetches.lock().unwrap().push(track.id.clone());
+    }
+
     async fn open(&self, track: &Track, start_ms: u64) -> Result<Box<dyn PcmSource>, String> {
         self.opens
             .lock()
@@ -449,4 +457,39 @@ async fn spotify_without_login_reports_cannot_play() {
     let state = a.conn.session().borrow().clone().unwrap();
     assert!(matches!(state.playback, Playback::Playing { .. }));
     assert_eq!(sink.currents(), 0);
+}
+
+#[tokio::test]
+async fn prefetches_next_three_ready_files() {
+    let server = start_server().await;
+    let a = client(server.ws_url(), true, "ala", None).await;
+    let b = client(server.ws_url(), false, "bob", None).await;
+    a.conn
+        .command(Command::Add {
+            tracks: vec![
+                track(Source::Youtube, "cur", 300_000),
+                track(Source::Youtube, "yt1", 300_000),
+                track(Source::Spotify, "4uLU6hMCjMI75M1A2tKUQC", 300_000),
+                track(Source::Youtube, "yt2", 300_000),
+                track(Source::Youtube, "yt3", 300_000),
+                track(Source::Youtube, "yt4", 300_000),
+            ],
+            next: false,
+        })
+        .await
+        .unwrap();
+    until("three prefetches", || b.factory.prefetches().len() >= 3).await;
+    // Bump the session version a few times: nothing is prefetched again.
+    for i in 0..4 {
+        a.conn.report_status(if i % 2 == 0 {
+            MemberStatus::Buffering
+        } else {
+            MemberStatus::Ready
+        });
+        sleep(Duration::from_millis(100)).await;
+    }
+    sleep(Duration::from_millis(1200)).await;
+    let mut got = b.factory.prefetches();
+    got.sort();
+    assert_eq!(got, ["yt1", "yt2", "yt3"]);
 }

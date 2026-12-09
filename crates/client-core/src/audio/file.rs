@@ -22,7 +22,8 @@ use super::ring::{self, RingSource};
 use crate::USER_AGENT;
 use crate::connection::install_crypto_provider;
 
-const CACHE_FILES: usize = 4;
+/// The current file, the next `PREFETCH_AHEAD` ones and one spare.
+const CACHE_FILES: usize = 5;
 /// Decoded audio kept ready for the mixer.
 const RING_SECONDS: usize = 2;
 /// `decode_from` returns once this much is decoded (or the file ended).
