@@ -111,7 +111,7 @@ pub mod qobject {
         /// Something to tell the user: a notice, a failed command, the result
         /// of adding a link or exporting the logs.
         #[qsignal]
-        fn message(self: Pin<&mut Self>, text: &QString);
+        fn message(self: Pin<&mut Self>, text: &QString, is_error: bool);
 
         #[qsignal]
         fn devices_updated(self: Pin<&mut Self>);
@@ -508,8 +508,10 @@ impl qobject::Listen {
         };
         if core.demo {
             let _ = qt.queue(|mut l| {
-                l.as_mut()
-                    .message(&QString::from("Tryb demo: polecenie nie zostało wysłane."))
+                l.as_mut().message(
+                    &QString::from("Tryb demo: polecenie nie zostało wysłane."),
+                    true,
+                )
             });
             return;
         }
@@ -523,7 +525,7 @@ impl qobject::Listen {
                 ))),
             };
             if let Err(text) = result {
-                let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text)));
+                let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), true));
             }
         });
     }
@@ -566,18 +568,21 @@ impl qobject::Listen {
         let qt = self.qt_thread();
         let url = url.to_string();
         core.handle.clone().spawn(async move {
-            let text = if core.demo {
-                "Tryb demo: polecenie nie zostało wysłane.".to_string()
+            let (text, is_error) = if core.demo {
+                (
+                    "Tryb demo: polecenie nie zostało wysłane.".to_string(),
+                    true,
+                )
             } else {
                 match core.client.read().await.as_ref() {
                     Some(client) => match client.add_link(&url, next).await {
-                        Ok((n, truncated)) => view::added_text(n, truncated),
-                        Err(text) => text,
+                        Ok((n, truncated)) => (view::added_text(n, truncated), false),
+                        Err(text) => (text, true),
                     },
-                    None => "Brak połączenia z serwerem.".to_string(),
+                    None => ("Brak połączenia z serwerem.".to_string(), true),
                 }
             };
-            let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text)));
+            let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), is_error));
         });
     }
 
@@ -659,7 +664,7 @@ impl qobject::Listen {
                 }
                 Err(e) => {
                     let text = format!("{e:#}");
-                    let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text)));
+                    let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), true));
                 }
             }
         });
@@ -694,11 +699,14 @@ impl qobject::Listen {
             let _ = qt.queue(move |mut l| {
                 l.as_mut().set_spotify_busy(false);
                 l.as_mut().refresh_spotify();
-                let text = match result {
-                    Ok(name) => format!("Zalogowano do Spotify jako {name}"),
-                    Err(e) => format!("Logowanie do Spotify nie powiodło się: {e:#}"),
+                let (text, is_error) = match result {
+                    Ok(name) => (format!("Zalogowano do Spotify jako {name}"), false),
+                    Err(e) => (
+                        format!("Logowanie do Spotify nie powiodło się: {e:#}"),
+                        true,
+                    ),
                 };
-                l.as_mut().message(&QString::from(&text));
+                l.as_mut().message(&QString::from(&text), is_error);
             });
         });
     }
@@ -710,11 +718,11 @@ impl qobject::Listen {
             let result = core.spotify.logout().await;
             let _ = qt.queue(move |mut l| {
                 l.as_mut().refresh_spotify();
-                let text = match result {
-                    Ok(()) => "Wylogowano ze Spotify.".to_string(),
-                    Err(e) => format!("Nie udało się wylogować: {e:#}"),
+                let (text, is_error) = match result {
+                    Ok(()) => ("Wylogowano ze Spotify.".to_string(), false),
+                    Err(e) => (format!("Nie udało się wylogować: {e:#}"), true),
                 };
-                l.as_mut().message(&QString::from(&text));
+                l.as_mut().message(&QString::from(&text), is_error);
             });
         });
     }
@@ -731,12 +739,12 @@ impl qobject::Listen {
                 logging::export(&paths::log_dir()?, &dest)
             })
             .await;
-            let text = match result {
-                Ok(Ok(path)) => format!("Logi zapisano w {}", path.display()),
-                Ok(Err(e)) => format!("Nie udało się wyeksportować logów: {e:#}"),
-                Err(e) => format!("Nie udało się wyeksportować logów: {e}"),
+            let (text, is_error) = match result {
+                Ok(Ok(path)) => (format!("Logi zapisano w {}", path.display()), false),
+                Ok(Err(e)) => (format!("Nie udało się wyeksportować logów: {e:#}"), true),
+                Err(e) => (format!("Nie udało się wyeksportować logów: {e}"), true),
             };
-            let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text)));
+            let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), is_error));
         });
     }
 }
@@ -848,7 +856,7 @@ async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
                 match notice {
                     Ok(n) => {
                         let text = notice_text(&n);
-                        let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text)));
+                        let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), true));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return,

@@ -6,6 +6,7 @@ import PluListenTogether
 AppWindow {
     id: window
 
+    readonly property bool inSession: Listen.phase === "session"
     readonly property var pageInfo: [
         { title: qsTr("Teraz gra"), key: "now" },
         { title: qsTr("Szukaj"), key: "search" }
@@ -18,7 +19,7 @@ AppWindow {
 
     Connections {
         target: Listen
-        function onMessage(text) { messages.show(text) }
+        function onMessage(text, isError) { messages.show(text, isError) }
         // SIGINT or SIGTERM: quit in an orderly way (stops the sound).
         function onQuitRequested() { Qt.quit() }
     }
@@ -26,6 +27,7 @@ AppWindow {
     Sidebar {
         id: sidebar
 
+        visible: window.inSession
         x: window.gutter
         y: 0
         width: preferredWidth
@@ -42,7 +44,7 @@ AppWindow {
     Rectangle {
         id: sheet
 
-        x: sidebar.x + sidebar.width + window.gutter
+        x: window.inSession ? sidebar.x + sidebar.width + window.gutter : window.gutter
         y: window.gutter
         width: parent.width - window.gutter - x
         height: parent.height - 2 * window.gutter
@@ -59,7 +61,7 @@ AppWindow {
 
             Stickers {
                 anchors.fill: parent
-                key: window.pageInfo[window.page].key
+                key: window.inSession ? window.pageInfo[window.page].key : "connect"
                 count: 4
                 minimumSize: 50
                 maximumSize: 110
@@ -69,9 +71,16 @@ AppWindow {
             }
         }
 
+        ConnectPage {
+            anchors.fill: parent
+            anchors.topMargin: Appearance.sizes.topBarHeight
+            visible: !window.inSession
+        }
+
         Item {
             anchors.fill: parent
             anchors.topMargin: Appearance.sizes.topBarHeight
+            visible: window.inSession
 
             EmptyState {
                 anchors.fill: parent
@@ -91,7 +100,7 @@ AppWindow {
             width: parent.width
             height: Appearance.sizes.topBarHeight
             window: window
-            title: window.pageInfo[window.page].title
+            title: window.inSession ? window.pageInfo[window.page].title : qsTr("Połącz z serwerem")
         }
 
         Snackbar {

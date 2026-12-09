@@ -8,10 +8,13 @@ Item {
     id: root
 
     property string message
+    /// An error (red, a warning) or just something to tell (neutral, a check).
+    property bool error: true
     readonly property bool shown: message.length > 0
 
-    function show(text: string) {
+    function show(text, isError) {
         message = text
+        error = isError !== false
         timer.restart()
     }
 
@@ -37,7 +40,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Appearance.rounding.normal
-        color: Appearance.colors.errorContainer
+        color: root.error ? Appearance.colors.errorContainer : Appearance.colors.secondaryContainer
     }
 
     Row {
@@ -50,11 +53,11 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             size: 32
             iconSize: 18
-            shape: "softBoom"
+            shape: root.error ? "softBoom" : "cookie9"
             keepsShape: true
-            symbol: "warning"
-            color: Appearance.colors.error
-            iconColor: Appearance.colors.onError
+            symbol: root.error ? "warning" : "check"
+            color: root.error ? Appearance.colors.error : Appearance.colors.secondary
+            iconColor: root.error ? Appearance.colors.onError : Appearance.colors.onSecondary
         }
 
         TextEdit {
@@ -64,9 +67,9 @@ Item {
             readOnly: true
             selectByMouse: true
             wrapMode: TextEdit.Wrap
-            color: Appearance.colors.onErrorContainer
-            selectionColor: Appearance.colors.error
-            selectedTextColor: Appearance.colors.onError
+            color: root.error ? Appearance.colors.onErrorContainer : Appearance.colors.onSecondaryContainer
+            selectionColor: root.error ? Appearance.colors.error : Appearance.colors.secondary
+            selectedTextColor: root.error ? Appearance.colors.onError : Appearance.colors.onSecondary
             font.family: Appearance.fontFamily
             font.pixelSize: Appearance.fontSize.small
         }
@@ -76,7 +79,7 @@ Item {
             symbol: "close"
             size: 32
             iconSize: 20
-            iconColor: Appearance.colors.onErrorContainer
+            iconColor: root.error ? Appearance.colors.onErrorContainer : Appearance.colors.onSecondaryContainer
             tooltip: qsTr("Zamknij")
             onClicked: root.message = ""
         }
