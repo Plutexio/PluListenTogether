@@ -116,11 +116,11 @@ AppWindow {
                     Listen.setVolume(v)
                 }
             }
-            EmptyState {
+            SearchPage {
                 anchors.fill: parent
                 visible: window.page === 1
-                symbol: "search"
-                title: qsTr("Szukaj")
+                onSpotifyLoginRequested: window.openDialog("spotify")
+                onNotify: text => messages.show(text, false)
             }
         }
 
