@@ -6,6 +6,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The Discord status needs an application ID; without the variable the
+  # build has no Discord feature at all.
+  PLT_DISCORD_APP_ID: ${{ vars.PLT_DISCORD_APP_ID }}
 
 jobs:
   windows:
@@ -59,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libxkbcommon-dev libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev libgl1-mesa-dev libxkbcommon-dev libvulkan-dev
       - uses: jurplel/install-qt-action@v4
         with:
           version: 6.8.*

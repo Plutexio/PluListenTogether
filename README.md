@@ -81,7 +81,8 @@ look of PluScreenTime. Windows: unpack the `.zip` from
 [Releases](../../releases) and run `plulistentogether.exe` (the `fonts/` folder
 beside it holds the two typefaces). Linux: build it with
 `cargo build --release -p plulistentogether`; this needs Qt 6.6+ with Quick,
-QuickControls2 and ShaderTools (`qsb`), plus the ALSA headers.
+QuickControls2, Widgets (for the tray icon) and ShaderTools (`qsb`), plus the
+ALSA and D-Bus (`libdbus-1`) headers.
 
 Screens (all in Polish):
 
@@ -93,16 +94,31 @@ Screens (all in Polish):
 - **Szukaj**: Spotify, YouTube or SoundCloud search, and a field for a link to a
   track, album or playlist.
 - **Ustawienia** (bottom of the drawer): the Spotify account, sound (device,
-  volume, delay per device), appearance and diagnostics (with log export).
+  volume, delay per device), appearance, the app itself (tray, notifications,
+  media keys, Discord) and diagnostics (with log export).
 
 Settings, themes and logs live where `plt-cli` keeps them (see below), in the
 same `settings.toml`, plus `app.toml` and `themes/` for the app's own
 preferences. For screenshots and testing: `--demo` (a made-up session, no
-network), `--page now|search`, `--open appearance|spotify|audio|diagnostics`,
+network), `--page now|search`, `--open appearance|spotify|audio|app|diagnostics`,
 `--screenshot FILE [--screenshot-delay MS]`, `--size WxH`, `--search TEXT`,
 `--source sp|yt|sc`, and `--connect-test create|join` (connects with the saved
 fields; the session comes from `PLT_TEST_SESSION` and `PLT_TEST_PASSWORD`).
 `PLT_FONT_DIR` points at a folder with the fonts.
+
+System integration: media keys and the desktop's player widget (MPRIS on
+Linux, the media overlay on Windows) control the session and show the current
+track. The app has a tray icon; closing the window during a session hides it
+there ("Wyjdź" in the tray menu really quits), and a track change shows a
+notification while the window is away. All of it can be switched off under
+Ustawienia, Aplikacja.
+
+Discord "listening together" status: build with the environment variable
+`PLT_DISCORD_APP_ID` set to a Discord application's ID (in CI, the repository
+variable of the same name). The application needs an art asset named `logo`,
+which shows when a track has no cover. Without the variable the feature is
+absent from the build and the switch is hidden. When Discord is not running
+the app retries quietly every 30 seconds.
 
 ## Test client `plt-cli`
 

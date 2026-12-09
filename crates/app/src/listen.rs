@@ -37,6 +37,8 @@ pub mod qobject {
         #[qproperty(QString, stats)]
         /// `view::settings_json`
         #[qproperty(QString, settings)]
+        /// Whether this build can show a Discord status at all.
+        #[qproperty(bool, discord_available)]
         type Listen = super::ListenRust;
 
         /// Call once when the window is up: handles `--demo` and
@@ -181,6 +183,7 @@ use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
+use crate::discord::{self, DISCORD_APP_ID, DiscordHandle};
 use crate::media_controls::{self, MediaControlsHandle};
 use crate::{demo, view};
 
@@ -360,6 +363,7 @@ pub struct ListenRust {
     spotify_busy: bool,
     stats: QString,
     settings: QString,
+    discord_available: bool,
     core: Arc<Core>,
     next_request: i32,
     integrations: Integrations,
@@ -370,10 +374,12 @@ pub struct ListenRust {
 #[derive(Default)]
 struct Integrations {
     media_keys: bool,
+    discord: bool,
     media: Option<MediaControlsHandle>,
     /// The system has no media service (no D-Bus session): do not retry
     /// every second; toggling the switch tries again.
     media_failed: bool,
+    discord_handle: Option<DiscordHandle>,
     /// The session JSON last parsed, and what it parsed to.
     parsed: (String, Option<serde_json::Value>),
 }
@@ -394,6 +400,7 @@ impl Default for ListenRust {
             spotify_busy: false,
             stats: QString::default(),
             settings,
+            discord_available: DISCORD_APP_ID.is_some(),
             core,
             next_request: 0,
             integrations: Integrations::default(),
@@ -942,7 +949,10 @@ impl qobject::Listen {
             integrations.media = None; // off, or a fresh start
             integrations.media_failed = false;
         }
-        let _ = discord;
+        if integrations.discord != discord {
+            integrations.discord = discord;
+            integrations.discord_handle = None; // clears the status
+        }
         self.refresh_integrations();
     }
 
@@ -955,6 +965,7 @@ impl qobject::Listen {
         } else {
             String::new()
         };
+        let me = u64::try_from(*self.member_id()).unwrap_or(0);
         let position = self.as_ref().position_ms();
         let position = (position >= 0.0).then_some(position as u64);
         let qt = self.qt_thread();
@@ -974,6 +985,15 @@ impl qobject::Listen {
             if let Some(media) = integrations.media.as_mut() {
                 media.update(media_controls::now_playing(&view, position).as_ref());
             }
+        }
+        if let (true, Some(app_id)) = (integrations.discord, DISCORD_APP_ID) {
+            let handle = integrations
+                .discord_handle
+                .get_or_insert_with(|| DiscordHandle::start(app_id));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            handle.update(discord::activity_for(&view, me, position, now));
         }
     }
 

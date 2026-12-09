@@ -1,5 +1,6 @@
 mod config;
 mod demo;
+mod discord;
 mod fonts;
 mod listen;
 mod media_controls;

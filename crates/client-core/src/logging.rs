@@ -11,6 +11,20 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 const PREFIX: &str = "plulistentogether.log";
 
+/// `spec` is the `PLT_LOG` value; an invalid or missing one means `info`.
+fn build_filter(spec: Option<&str>) -> EnvFilter {
+    let filter = spec
+        .and_then(|spec| EnvFilter::try_new(spec).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"));
+    // The Discord crate warns, through `log`, every time it cannot find
+    // Discord's socket; the app retries quietly, so that is not news.
+    filter.add_directive(
+        "discord_rich_presence=off"
+            .parse()
+            .expect("a valid directive"),
+    )
+}
+
 /// Keep the returned guard alive for as long as logging should work.
 /// The filter comes from `PLT_LOG` (default `info`).
 pub fn init(dir: &Path) -> anyhow::Result<WorkerGuard> {
@@ -22,7 +36,7 @@ pub fn init(dir: &Path) -> anyhow::Result<WorkerGuard> {
         .build(dir)
         .context("creating the log file appender")?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
-    let filter = EnvFilter::try_from_env("PLT_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = build_filter(std::env::var("PLT_LOG").ok().as_deref());
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -82,5 +96,20 @@ mod tests {
         let out = export(dir.path(), dest.path()).unwrap();
         let text = std::fs::read_to_string(out).unwrap();
         assert!(text.find("FIRST").unwrap() < text.find("SECOND").unwrap());
+    }
+
+    #[test]
+    fn discord_library_stays_quiet() {
+        // Its "pipe not found" warning would repeat every 30 s while Discord
+        // is not running; whatever PLT_LOG says, it stays out of the logs.
+        for spec in ["info", "debug", "plulistentogether=trace"] {
+            let filter = build_filter(Some(spec)).to_string();
+            assert!(filter.contains("discord_rich_presence=off"), "{filter}");
+        }
+        assert!(
+            build_filter(None)
+                .to_string()
+                .contains("discord_rich_presence=off")
+        );
     }
 }
