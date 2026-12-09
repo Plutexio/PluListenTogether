@@ -2,3 +2,4 @@
 /cache
 .env
 .qmlls.ini
+compose.override.yaml
