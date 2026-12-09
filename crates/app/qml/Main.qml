@@ -14,6 +14,15 @@ AppWindow {
     appName: "PluListenTogether"
     snackbar: messages
 
+    Component.onCompleted: Listen.startup()
+
+    Connections {
+        target: Listen
+        function onMessage(text) { messages.show(text) }
+        // SIGINT or SIGTERM: quit in an orderly way (stops the sound).
+        function onQuitRequested() { Qt.quit() }
+    }
+
     Sidebar {
         id: sidebar
 

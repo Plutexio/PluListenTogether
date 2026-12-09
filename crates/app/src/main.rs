@@ -1,12 +1,21 @@
 mod config;
+mod demo;
 mod fonts;
+mod listen;
 mod paths;
 mod prefs;
 mod theme;
+mod view;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 fn main() {
+    // Keep the guard: it flushes the log file on exit.
+    let _log_guard = paths::log_dir().ok().and_then(|dir| {
+        plulistentogether_client_core::logging::init(&dir)
+            .map_err(|e| eprintln!("logging is off: {e:#}"))
+            .ok()
+    });
     let mut app = QGuiApplication::new();
     if let Some(app) = app.as_mut() {
         app.set_application_name(&QString::from("PluListenTogether"));
@@ -22,4 +31,7 @@ fn main() {
     if let Some(app) = app.as_mut() {
         app.exec();
     }
+    // Quiet the sound and close the connection before anything else is torn
+    // down; the process then exits at once.
+    listen::shutdown();
 }

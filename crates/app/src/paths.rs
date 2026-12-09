@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use plulistentogether_client_core::paths::config_dir;
 
+pub fn log_dir() -> Result<PathBuf> {
+    plulistentogether_client_core::paths::log_dir()
+}
+
 pub fn themes_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("themes"))
 }

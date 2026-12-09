@@ -207,31 +207,9 @@ impl ListenClient {
         Ok((n, truncated))
     }
 
-    /// Position of the current track by the server's clock; frozen while
-    /// paused or waiting.
+    /// See [`position_ms`].
     pub fn position_ms(&self) -> Option<u64> {
-        let state = self.conn.session().borrow().clone()?;
-        let (entry, pos) = match state.playback {
-            Playback::Idle => return None,
-            Playback::Paused { entry, position_ms } | Playback::Waiting { entry, position_ms } => {
-                (entry, position_ms)
-            }
-            Playback::Playing { entry, anchor } => {
-                let now = self
-                    .conn
-                    .clock_sync()
-                    .lock()
-                    .unwrap()
-                    .to_server_ms(self.clock.now_ns())?;
-                (entry, (now - anchor as f64).max(0.0) as u64)
-            }
-        };
-        let duration = state
-            .queue
-            .iter()
-            .find(|e| e.id == entry)
-            .map(|e| e.track.duration_ms)?;
-        Some(pos.min(duration))
+        position_ms(&self.conn, self.clock)
     }
 
     /// Stops the sound and closes the connection.
@@ -239,4 +217,30 @@ impl ListenClient {
         self.engine.stop();
         self.conn.close();
     }
+}
+
+/// Position of the current track by the server's clock; frozen while paused
+/// or waiting, `None` when nothing is loaded.
+pub fn position_ms(conn: &Connection, clock: LocalClock) -> Option<u64> {
+    let state = conn.session().borrow().clone()?;
+    let (entry, pos) = match state.playback {
+        Playback::Idle => return None,
+        Playback::Paused { entry, position_ms } | Playback::Waiting { entry, position_ms } => {
+            (entry, position_ms)
+        }
+        Playback::Playing { entry, anchor } => {
+            let now = conn
+                .clock_sync()
+                .lock()
+                .unwrap()
+                .to_server_ms(clock.now_ns())?;
+            (entry, (now - anchor as f64).max(0.0) as u64)
+        }
+    };
+    let duration = state
+        .queue
+        .iter()
+        .find(|e| e.id == entry)
+        .map(|e| e.track.duration_ms)?;
+    Some(pos.min(duration))
 }

@@ -100,6 +100,6 @@ fn main() {
                 .resource(shaders()),
         )
         .qt_module("Quick")
-        .files(["src/config.rs"])
+        .files(["src/config.rs", "src/listen.rs"])
         .build();
 }

@@ -1,0 +1,164 @@
+//! A made-up session for `--demo`: screenshots and manual poking without a
+//! server. Includes the awkward cases (very long title, no cover, a
+//! download in progress or failed, a member that cannot play).
+
+use plulistentogether_protocol::{
+    Member, MemberId, MemberStatus, Playback, Prep, QueueEntry, SessionState, Source, Track,
+};
+
+/// Who "I" am in the demo.
+pub const ME: MemberId = 1;
+/// Position of the current track at the start of the demo, in ms.
+pub const START_POSITION_MS: u64 = 83_000;
+const ENTRIES: u64 = 120;
+
+const LONG_TITLE: &str = "Bardzo długi tytuł utworu, który nie mieści się w żadnym wierszu: wersja rozszerzona z koncertu na żywo, 2019 remaster (feat. wielu gości)";
+
+/// A tiny gradient cover as an SVG data URL, so the demo needs no network.
+fn cover(hue: u32) -> String {
+    format!(
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='hsl({hue},70%,60%)'/><stop offset='1' stop-color='hsl({},70%,35%)'/></linearGradient></defs><rect width='64' height='64' fill='url(#g)'/></svg>",
+        (hue + 60) % 360
+    )
+}
+
+fn source_for(i: u64) -> Source {
+    match i % 3 {
+        0 => Source::Spotify,
+        1 => Source::Youtube,
+        _ => Source::Soundcloud,
+    }
+}
+
+fn track(i: u64) -> Track {
+    let title = match i {
+        3 => LONG_TITLE.to_string(),
+        _ => format!("Utwór numer {i}"),
+    };
+    Track {
+        source: source_for(i),
+        id: format!("demo{i}"),
+        title,
+        artists: match i % 4 {
+            0 => vec!["Wykonawca Jeden".into(), "Wykonawca Dwa".into()],
+            1 => vec!["Zespół Testowy".into()],
+            2 => vec![],
+            _ => vec!["Ala".into()],
+        },
+        duration_ms: 150_000 + (i * 7_919) % 240_000,
+        // Entry 4 has no cover; some others have one, the rest are left to the
+        // placeholder tile.
+        artwork_url: (i % 3 == 1 && i != 4).then(|| cover((i * 47 % 360) as u32)),
+    }
+}
+
+pub fn demo_state() -> SessionState {
+    let queue = (1..=ENTRIES)
+        .map(|i| {
+            let source = source_for(i);
+            let prep = match (i, source) {
+                (7, Source::Youtube | Source::Soundcloud) => Prep::Preparing {
+                    progress: Some(0.42),
+                },
+                (8, Source::Youtube | Source::Soundcloud) => Prep::Failed {
+                    reason: "film niedostępny w Twoim kraju".into(),
+                },
+                _ => Prep::Ready,
+            };
+            QueueEntry {
+                id: i,
+                track: track(i),
+                added_by: ["ala", "bob", "cez"][(i % 3) as usize].into(),
+                prep,
+            }
+        })
+        .collect();
+    SessionState {
+        name: "Wieczór z muzyką".into(),
+        version: 1,
+        queue,
+        playback: Playback::Playing {
+            entry: 1,
+            anchor: 0,
+        },
+        members: vec![
+            Member {
+                id: ME,
+                nick: "ala".into(),
+                status: MemberStatus::Ready,
+            },
+            Member {
+                id: 2,
+                nick: "bob".into(),
+                status: MemberStatus::Buffering,
+            },
+            Member {
+                id: 3,
+                nick: "cez".into(),
+                status: MemberStatus::CannotPlay {
+                    entry: 4,
+                    reason: "niedostępne w regionie".into(),
+                },
+            },
+        ],
+    }
+}
+
+/// What a demo search returns after its 300 ms.
+pub fn demo_results(source: Source, query: &str) -> Vec<Track> {
+    (1..=8)
+        .map(|i| Track {
+            source,
+            id: format!("result{i}"),
+            title: if i == 3 {
+                format!("{LONG_TITLE} ({query})")
+            } else {
+                format!("{query} — wynik {i}")
+            },
+            artists: vec![format!("Wykonawca {i}")],
+            duration_ms: 120_000 + i * 11_000,
+            artwork_url: (i % 2 == 0).then(|| cover((i * 40) as u32)),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_state_has_edge_cases() {
+        let s = demo_state();
+        assert!(s.queue.len() > 100);
+        assert!(s.queue.iter().any(|e| e.track.title.chars().count() > 100));
+        assert!(s.queue.iter().any(|e| e.track.artwork_url.is_none()));
+        assert!(
+            s.queue
+                .iter()
+                .any(|e| matches!(e.prep, Prep::Preparing { .. }))
+        );
+        assert!(
+            s.queue
+                .iter()
+                .any(|e| matches!(e.prep, Prep::Failed { .. }))
+        );
+        for status in [
+            |m: &MemberStatus| matches!(m, MemberStatus::Ready),
+            |m: &MemberStatus| matches!(m, MemberStatus::Buffering),
+            |m: &MemberStatus| matches!(m, MemberStatus::CannotPlay { .. }),
+        ] {
+            assert!(s.members.iter().any(|m| status(&m.status)));
+        }
+        assert!(s.members.iter().any(|m| m.id == ME));
+        // All three sources, and the current entry exists.
+        for source in [Source::Spotify, Source::Youtube, Source::Soundcloud] {
+            assert!(s.queue.iter().any(|e| e.track.source == source));
+        }
+        assert!(matches!(s.playback, Playback::Playing { entry: 1, .. }));
+    }
+
+    #[test]
+    fn demo_results_are_eight() {
+        assert_eq!(demo_results(Source::Youtube, "test").len(), 8);
+    }
+}
