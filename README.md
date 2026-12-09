@@ -28,7 +28,8 @@ docker compose up -d --build
 curl http://127.0.0.1:7880/health     # ok
 ```
 
-`PLT_SERVER_KEY` is required. Whoever knows it can create sessions; joining a
+`PLT_SERVER_KEY` is required and must be at least 32 characters (generate one
+with `openssl rand -hex 32`). Whoever knows it can create sessions; joining a
 session needs only the session's name and password. State lives in memory
 only; the disk holds just the cache of downloaded audio.
 
@@ -64,7 +65,7 @@ is enough: `docker compose restart`. Rebuild with
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PLT_SERVER_KEY` | (required) | Key needed to create a session |
+| `PLT_SERVER_KEY` | (required) | Key needed to create a session; at least 32 characters |
 | `PLT_LISTEN` | `0.0.0.0:7878` | Address to listen on |
 | `PLT_CACHE_DIR` | `./cache` (`/cache` in the image) | Where downloaded audio is kept |
 | `PLT_CACHE_LIMIT_MB` | `2048` | Cache size; least recently used files go first |
@@ -73,6 +74,13 @@ is enough: `docker compose restart`. Rebuild with
 | `PLT_DOWNLOAD_TIMEOUT_SECS` | `600` | Give up on a download after this long |
 | `PLT_YTDLP` | `yt-dlp` | Path to the yt-dlp binary |
 | `PLT_LOG` | `info` | Log filter (`tracing` syntax, e.g. `debug`) |
+| `PLT_CLIENT_IP_HEADER` | `cf-connecting-ip` | Header with the real client IP behind a proxy (login attempts and connections are limited per IP); empty trusts only the socket address |
+| `PLT_AUTH_MAX_FAILURES` | `10` | Failed logins per IP within the window before it is blocked |
+| `PLT_AUTH_WINDOW_SECS` | `600` | The window for failed logins |
+| `PLT_HASH_CONCURRENCY` | `2` | Password hashes computed at the same time |
+| `PLT_FETCH_CONCURRENCY` | `4` | Searches and link lookups (yt-dlp) at the same time |
+| `PLT_MAX_CONNECTIONS` | `256` | Open connections overall (16 per IP) |
+| `PLT_MEM_LIMIT` | `1g` | Memory limit of the container (compose only) |
 
 ## App
 

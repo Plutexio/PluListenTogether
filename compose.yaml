@@ -4,6 +4,13 @@ services:
       context: .
       dockerfile: crates/server/Dockerfile
     restart: unless-stopped
+    # Reaps the zombies of yt-dlp's helper processes (the server is PID 1
+    # otherwise) and limits what a runaway download can take from the host.
+    init: true
+    mem_limit: ${PLT_MEM_LIMIT:-1g}
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Only the local cloudflared tunnel talks to it. The host port defaults to
     # 7880, since 7878 is often taken (PluSystemMonitor's plusysmond).
     ports:
