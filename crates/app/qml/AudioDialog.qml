@@ -131,6 +131,24 @@ StyledDialog {
         }
     }
 
+    Row {
+        width: parent.width
+        spacing: 12
+
+        StyledText {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 52 - parent.spacing
+            text: qsTr("Wyrównuj głośność (YouTube i SoundCloud do poziomu Spotify)")
+            wrapMode: Text.Wrap
+            font.pixelSize: Appearance.fontSize.smallie
+        }
+        StyledSwitch {
+            anchors.verticalCenter: parent.verticalCenter
+            checked: root.settings.normalize_volume ?? true
+            onClicked: Listen.setNormalize(!checked)
+        }
+    }
+
     SectionLabel {
         width: parent.width
         inset: 0

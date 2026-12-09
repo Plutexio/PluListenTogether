@@ -51,12 +51,14 @@ pub fn session_json(state: &SessionState, me: MemberId) -> Value {
     let current_index = current
         .and_then(|id| state.queue.iter().position(|e| e.id == id))
         .map_or(-1, |i| i as i64);
-    let queue: Vec<Value> = state
+    let entries: Vec<Value> = state
         .queue
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(i, e)| {
             let mut v = serde_json::to_value(e).expect("an entry serializes");
             let o = v.as_object_mut().expect("an entry is an object");
+            o.insert("index".into(), i.into());
             o.insert("is_current".into(), (Some(e.id) == current).into());
             o.insert("artists_text".into(), artists(&e.track).into());
             o.insert("artists_line".into(), e.track.artists.join(", ").into());
@@ -65,6 +67,15 @@ pub fn session_json(state: &SessionState, me: MemberId) -> Value {
             v
         })
         .collect();
+    // Before the current entry (newest first) and after it. Idle, the client
+    // cannot tell what was played, so everything counts as upcoming. `index`
+    // is the position in the full queue: what `Move` takes.
+    let split = usize::try_from(current_index).ok();
+    let history: Vec<Value> = split
+        .map(|c| entries[..c].iter().rev().cloned().collect())
+        .unwrap_or_default();
+    let upcoming: Vec<Value> = entries[split.map_or(0, |c| c + 1)..].to_vec();
+    let queue = entries;
     let members: Vec<Value> = state
         .members
         .iter()
@@ -80,6 +91,9 @@ pub fn session_json(state: &SessionState, me: MemberId) -> Value {
         "name": state.name,
         "version": state.version,
         "queue": queue,
+        "history": history,
+        "upcoming": upcoming,
+        "repeat": state.repeat,
         "playback": state.playback,
         "members": members,
         "current_index": current_index,
@@ -99,6 +113,7 @@ pub fn settings_json(s: &Settings) -> Value {
         "output_device": s.output_device,
         "latency_offsets_ms": s.latency_offsets_ms,
         "volume": s.volume,
+        "normalize_volume": s.normalize_volume,
     })
 }
 
@@ -229,6 +244,58 @@ mod tests {
     }
 
     #[test]
+    fn history_and_upcoming_indices() {
+        let mut s = state(Playback::Playing {
+            entry: 12,
+            anchor: 5,
+        });
+        s.queue = (10..15).map(|i| entry(i, Prep::Ready)).collect();
+        let json = session_json(&s, 1);
+        // History: before the current entry, newest first, with the index in
+        // the full queue (what `Move` takes).
+        let history: Vec<_> = json["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["id"].as_u64().unwrap(), e["index"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(history, [(11, 1), (10, 0)]);
+        let upcoming: Vec<_> = json["upcoming"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["id"].as_u64().unwrap(), e["index"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(upcoming, [(13, 3), (14, 4)]);
+        assert_eq!(json["history"][0]["track"]["title"], "t11 title");
+        assert_eq!(json["upcoming"][0]["duration_text"], "1:23");
+        // The first entry is not history and the last has nothing after it.
+        s.playback = Playback::Playing {
+            entry: 10,
+            anchor: 5,
+        };
+        let json = session_json(&s, 1);
+        assert!(json["history"].as_array().unwrap().is_empty());
+        assert_eq!(json["upcoming"].as_array().unwrap().len(), 4);
+        // Idle: nothing is known to be played, everything is upcoming.
+        s.playback = Playback::Idle;
+        let json = session_json(&s, 1);
+        assert!(json["history"].as_array().unwrap().is_empty());
+        assert_eq!(json["upcoming"][0]["index"], 0);
+    }
+
+    #[test]
+    fn repeat_in_view() {
+        use plulistentogether_protocol::RepeatMode;
+        let mut s = state(Playback::Idle);
+        assert_eq!(session_json(&s, 1)["repeat"], "off");
+        s.repeat = RepeatMode::Queue;
+        assert_eq!(session_json(&s, 1)["repeat"], "queue");
+        s.repeat = RepeatMode::One;
+        assert_eq!(session_json(&s, 1)["repeat"], "one");
+    }
+
+    #[test]
     fn prep_texts() {
         assert_eq!(prep_text(&Prep::Ready), "");
         assert_eq!(
@@ -309,6 +376,10 @@ mod tests {
         assert_eq!(json["server_url"], "wss://h/ws");
         assert_eq!(json["volume"], 0.5);
         assert_eq!(settings_json(&Settings::default())["has_server_key"], false);
+        assert_eq!(
+            settings_json(&Settings::default())["normalize_volume"],
+            true
+        );
     }
 
     #[test]

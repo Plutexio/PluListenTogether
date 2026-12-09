@@ -78,6 +78,10 @@ pub mod qobject {
         #[qinvokable]
         fn set_volume(self: Pin<&mut Self>, volume: f64);
 
+        /// Evens out YouTube and SoundCloud loudness to Spotify's.
+        #[qinvokable]
+        fn set_normalize(self: Pin<&mut Self>, on: bool);
+
         #[qinvokable]
         fn set_offset_ms(self: Pin<&mut Self>, ms: i32);
 
@@ -126,7 +130,7 @@ pub mod qobject {
         fn library_playlists(self: Pin<&mut Self>, json: &QString);
 
         #[qsignal]
-        fn library_tracks(self: Pin<&mut Self>, id: &QString, json: &QString, truncated: bool);
+        fn library_tracks(self: Pin<&mut Self>, list_id: &QString, json: &QString, truncated: bool);
 
         #[qsignal]
         fn library_failed(self: Pin<&mut Self>, message: &QString);
@@ -167,7 +171,7 @@ use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::{SpotifyAccount, library, links, webapi};
 use plulistentogether_client_core::text::{error_text, notice_text, status_text};
 use plulistentogether_client_core::{logging, paths};
-use plulistentogether_protocol::{Command, Source, Track};
+use plulistentogether_protocol::{Command, Playback, Source, Track};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -183,6 +187,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn json_qstring(v: &serde_json::Value) -> QString {
     QString::from(&v.to_string())
+}
+
+/// Runs a command on the demo's session; returns the new `session_json`.
+fn demo_apply(core: &Core, command: &Command) -> QString {
+    let mut state = lock(&core.demo_state);
+    demo::apply(&mut state, command, "ala");
+    json_qstring(&view::session_json(&state, demo::ME))
 }
 
 fn flag(name: &str) -> bool {
@@ -217,6 +228,8 @@ struct Core {
     login_attempt: AtomicU64,
     demo: bool,
     demo_started: Instant,
+    /// The demo's session, which the demo's commands change.
+    demo_state: Mutex<plulistentogether_protocol::SessionState>,
 }
 
 static CORE: Mutex<Option<Arc<Core>>> = Mutex::new(None);
@@ -254,6 +267,7 @@ impl Core {
             login_attempt: AtomicU64::new(0),
             demo: flag("--demo"),
             demo_started: Instant::now(),
+            demo_state: Mutex::new(demo::demo_state()),
         });
         *lock(&CORE) = Some(core.clone());
         core
@@ -403,7 +417,7 @@ impl qobject::Listen {
 
         if core.demo {
             let me = demo::ME;
-            let state = demo::demo_state();
+            let state = lock(&core.demo_state).clone();
             self.as_mut().set_member_id(me as i32);
             self.as_mut()
                 .set_session(json_qstring(&view::session_json(&state, me)));
@@ -538,12 +552,9 @@ impl qobject::Listen {
             }
         };
         if core.demo {
-            let _ = qt.queue(|mut l| {
-                l.as_mut().message(
-                    &QString::from("Tryb demo: polecenie nie zostało wysłane."),
-                    true,
-                )
-            });
+            // No server: the demo applies the command to its own session.
+            let json = demo_apply(&core, &command);
+            let _ = qt.queue(move |mut l| l.as_mut().set_session(json));
             return;
         }
         let task_core = core.clone();
@@ -702,10 +713,9 @@ impl qobject::Listen {
         let n = tracks.len();
         core.handle.clone().spawn(async move {
             let (text, is_error) = if core.demo {
-                (
-                    "Tryb demo: polecenie nie zostało wysłane.".to_string(),
-                    true,
-                )
+                let json = demo_apply(&core, &Command::Add { tracks, next });
+                let _ = qt.queue(move |mut l| l.as_mut().set_session(json));
+                (view::added_text(n, truncated), false)
             } else {
                 match core.client.read().await.as_ref() {
                     Some(client) => match client.command(Command::Add { tracks, next }).await {
@@ -722,8 +732,12 @@ impl qobject::Listen {
     pub fn position_ms(&self) -> f64 {
         let core = &self.rust().core;
         if core.demo {
-            let state = demo::demo_state();
-            let duration = state.queue[0].track.duration_ms;
+            let state = lock(&core.demo_state);
+            let duration = state
+                .queue
+                .iter()
+                .find(|e| matches!(state.playback, Playback::Playing { entry, .. } | Playback::Paused { entry, .. } if entry == e.id))
+                .map_or(180_000, |e| e.track.duration_ms);
             let elapsed = core.demo_started.elapsed().as_millis() as u64;
             return ((demo::START_POSITION_MS + elapsed) % duration) as f64;
         }
@@ -741,6 +755,18 @@ impl qobject::Listen {
         core.handle.clone().spawn(async move {
             if let Some(client) = task_core.client.read().await.as_ref() {
                 client.set_volume(volume);
+            }
+        });
+    }
+
+    pub fn set_normalize(mut self: Pin<&mut Self>, on: bool) {
+        let core = self.core();
+        lock(&core.settings).normalize_volume = on;
+        core.save_settings();
+        self.as_mut().refresh_settings();
+        core.handle.clone().spawn(async move {
+            if let Some(client) = core.client.read().await.as_ref() {
+                client.set_normalize(on);
             }
         });
     }

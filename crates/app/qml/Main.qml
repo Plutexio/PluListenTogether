@@ -32,7 +32,8 @@ AppWindow {
 
     readonly property var pageInfo: [
         { title: qsTr("Teraz gra"), key: "now" },
-        { title: qsTr("Szukaj"), key: "search" }
+        { title: qsTr("Szukaj"), key: "search" },
+        { title: qsTr("Biblioteka"), key: "library" }
     ]
 
     appName: "PluListenTogether"
@@ -40,10 +41,10 @@ AppWindow {
 
     Component.onCompleted: {
         Listen.startup()
-        // `--page now|search`, for screenshots.
+        // `--page now|search|library`, for screenshots.
         const flag = Qt.application.arguments.indexOf("--page")
         if (flag > 0 && flag + 1 < Qt.application.arguments.length)
-            page = Qt.application.arguments[flag + 1] === "search" ? 1 : 0
+            page = Math.max(0, ["now", "search", "library"].indexOf(Qt.application.arguments[flag + 1]))
     }
 
     Connections {
@@ -143,6 +144,12 @@ AppWindow {
             SearchPage {
                 anchors.fill: parent
                 visible: window.page === 1
+                onSpotifyLoginRequested: window.openDialog("spotify")
+                onNotify: text => messages.show(text, false)
+            }
+            LibraryPage {
+                anchors.fill: parent
+                visible: window.page === 2
                 onSpotifyLoginRequested: window.openDialog("spotify")
                 onNotify: text => messages.show(text, false)
             }

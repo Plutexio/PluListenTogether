@@ -20,7 +20,7 @@ pub struct Prefs {
     /// No decorative shapes; the ones that mean something stay.
     pub no_shapes: bool,
     pub sidebar_width: f64,
-    /// The page shown last (0 now playing, 1 search), restored on start.
+    /// The page shown last (0 now playing, 1 search, 2 library), restored on start.
     pub page: u8,
 }
 

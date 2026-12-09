@@ -16,7 +16,15 @@ Item {
     signal volumeEdited(real volume)
 
     readonly property var queue: session ? session.queue : []
+    readonly property var history: session ? session.history : []
+    readonly property var upcoming: session ? session.upcoming : []
+    readonly property string repeatMode: session ? session.repeat : "off"
     readonly property int currentIndex: session ? session.current_index : -1
+    /// The list below shows the current entry (if any) and then the upcoming.
+    readonly property var rows: currentIndex >= 0 ? [queue[currentIndex]].concat(upcoming) : upcoming
+    readonly property real rowStep: 62
+    /// Whether "Ostatnio grane" is unfolded (`--history-open` starts so).
+    property bool historyOpen: Qt.application.arguments.indexOf("--history-open") > 0
     readonly property var current: currentIndex >= 0 ? queue[currentIndex] : null
     readonly property real duration: current ? current.track.duration_ms : 0
     /// Milliseconds into the track as shown (the bar's drag overrides it).
@@ -31,10 +39,59 @@ Item {
         Listen.command(JSON.stringify(command))
     }
 
+    function nextRepeat() {
+        return repeatMode === "off" ? "queue" : repeatMode === "queue" ? "one" : "off"
+    }
+
+    function repeatTip() {
+        return repeatMode === "off" ? qsTr("Powtarzanie: wył.") : repeatMode === "queue" ? qsTr("Powtarzanie: kolejka") : qsTr("Powtarzanie: utwór")
+    }
+
+    /// Puts a track from the history back at the end (or after the current one).
+    function addAgain(track, next) {
+        Listen.addTracks(JSON.stringify([track]), next)
+    }
+
+    // Dragging an upcoming entry. `Move.to` is the final index in the full
+    // queue (history included), which is the target row's `fullIndex`.
+    property int dragFrom: -1
+    property int dragTarget: -1
+    property real dragPointerY: 0
+    property bool dragCancel: false
+    readonly property int firstDraggable: currentIndex >= 0 ? 1 : 0
+
+    function dragBegin(from) {
+        dragFrom = from
+        dragTarget = from
+        dragCancel = false
+        dragPointerY = from * rowStep + rowStep / 2
+    }
+
+    function dragUpdate(scenePosition) {
+        if (dragFrom < 0)
+            return
+        const p = list.mapFromItem(null, scenePosition.x, scenePosition.y)
+        dragPointerY = p.y + list.contentY
+        dragTarget = Math.max(firstDraggable, Math.min(list.model.count - 1, Math.floor(dragPointerY / rowStep)))
+        // Letting go well outside the list cancels the move.
+        dragCancel = p.y < -60 || p.y > list.height + 60 || p.x < -40 || p.x > list.width + 40
+        scroller.pointerY = p.y
+    }
+
+    function dragEnd() {
+        const from = dragFrom, to = dragTarget, cancel = dragCancel
+        dragFrom = -1
+        dragTarget = -1
+        scroller.pointerY = -1
+        if (from < 0 || cancel || to === from || to < firstDraggable)
+            return
+        send({ type: "move", entry: list.model.get(from).entryId, to: list.model.get(to).fullIndex })
+    }
+
     // Keeps the list's model in step with the queue without resetting it, so
     // the scroll position survives a download's progress or a new member.
     function syncQueue() {
-        const q = queue
+        const q = rows
         let same = list.model.count === q.length
         for (let i = 0; same && i < q.length; ++i)
             same = list.model.get(i).entryId === q[i].id
@@ -48,7 +105,8 @@ Item {
             addedBy: e.added_by,
             prepText: e.prep_text,
             prepFailed: e.prep.state === "failed",
-            isCurrent: e.is_current
+            isCurrent: e.is_current,
+            fullIndex: e.index
         })
         if (same) {
             for (let i = 0; i < q.length; ++i)
@@ -63,7 +121,7 @@ Item {
         list.returnToBounds()
     }
 
-    onQueueChanged: syncQueue()
+    onRowsChanged: syncQueue()
     Component.onCompleted: syncQueue()
 
     Timer {
@@ -246,6 +304,23 @@ Item {
                         tooltip: qsTr("Następny")
                         onClicked: root.send({ type: "skip", from: root.current.id })
                     }
+                    IconButton {
+                        symbol: root.repeatMode === "one" ? "repeat_one" : "repeat"
+                        toggleable: true
+                        toggled: root.repeatMode !== "off"
+                        size: 40
+                        iconSize: 22
+                        tooltip: root.repeatTip()
+                        onClicked: root.send({ type: "set_repeat", mode: root.nextRepeat() })
+                    }
+                    IconButton {
+                        symbol: "shuffle"
+                        size: 40
+                        iconSize: 22
+                        enabled: root.upcoming.length > 1
+                        tooltip: qsTr("Przetasuj nadchodzące")
+                        onClicked: root.send({ type: "shuffle" })
+                    }
                 }
 
                 Row {
@@ -272,11 +347,74 @@ Item {
         }
     }
 
+    // Recently played: folded away by default.
+    SectionHeader {
+        id: historyHeader
+
+        x: Appearance.sizes.pageMargin
+        y: player.height + 20
+        width: parent.width - 2 * Appearance.sizes.pageMargin
+        visible: root.history.length > 0
+        height: visible ? implicitHeight : 0
+        title: qsTr("Ostatnio grane")
+        titleSize: Appearance.fontSize.large
+        symbol: "history"
+        iconShape: "clover8"
+
+        trailing: Row {
+            spacing: 4
+
+            StyledText {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.history.length
+                color: Appearance.colors.onSurfaceVariant
+                tabularNumbers: true
+            }
+            IconButton {
+                symbol: root.historyOpen ? "expand_less" : "expand_more"
+                size: 36
+                iconSize: 22
+                tooltip: root.historyOpen ? qsTr("Zwiń") : qsTr("Rozwiń")
+                onClicked: root.historyOpen = !root.historyOpen
+            }
+        }
+    }
+
+    ListView {
+        id: historyList
+
+        x: Appearance.sizes.pageMargin - 8
+        y: historyHeader.y + historyHeader.height + 6
+        width: parent.width - 2 * Appearance.sizes.pageMargin + 16
+        height: historyHeader.visible && root.historyOpen ? Math.min(root.history.length, 3) * root.rowStep : 0
+        visible: height > 0
+        clip: true
+        spacing: 2
+        boundsBehavior: Flickable.StopAtBounds
+        model: root.historyOpen ? root.history : []
+
+        T.ScrollBar.vertical: StyledScrollBar {}
+
+        delegate: ResultRow {
+            required property var modelData
+
+            width: ListView.view.width - 14
+            title: modelData.track.title
+            artistsText: modelData.artists_line
+            durationText: modelData.duration_text
+            artwork: modelData.track.artwork_url ?? ""
+            kind: modelData.track.source
+            addTooltip: qsTr("Dodaj ponownie")
+            onAddRequested: root.addAgain(modelData.track, false)
+            onPlayNextRequested: root.addAgain(modelData.track, true)
+        }
+    }
+
     SectionHeader {
         id: queueHeader
 
         x: Appearance.sizes.pageMargin
-        y: player.height + 24
+        y: (historyList.visible ? historyList.y + historyList.height : historyHeader.visible ? historyHeader.y + historyHeader.height : player.height) + 20
         width: parent.width - 2 * Appearance.sizes.pageMargin
         visible: root.queue.length > 0
         title: qsTr("Kolejka")
@@ -285,9 +423,34 @@ Item {
         iconShape: "flower"
 
         trailing: StyledText {
-            text: root.queue.length
+            text: root.upcoming.length
             color: Appearance.colors.onSurfaceVariant
             tabularNumbers: true
+        }
+    }
+
+    // While dragging near the list's top or bottom edge it scrolls.
+    Timer {
+        id: scroller
+
+        property real pointerY: -1
+
+        running: root.dragFrom >= 0 && pointerY >= 0
+        interval: 16
+        repeat: true
+        onTriggered: {
+            const edge = 44
+            let speed = 0
+            if (pointerY < edge)
+                speed = -(edge - pointerY) / 3
+            else if (pointerY > list.height - edge)
+                speed = (pointerY - (list.height - edge)) / 3
+            if (speed === 0)
+                return
+            const max = Math.max(0, list.contentHeight - list.height)
+            list.contentY = Math.max(0, Math.min(max, list.contentY + speed))
+            root.dragPointerY = pointerY + list.contentY
+            root.dragTarget = Math.max(root.firstDraggable, Math.min(list.model.count - 1, Math.floor(root.dragPointerY / root.rowStep)))
         }
     }
 
@@ -322,17 +485,34 @@ Item {
             prepText: model.prepText
             prepFailed: model.prepFailed
             isCurrent: model.isCurrent
-            canMoveUp: model.index > 0
-            canMoveDown: model.index < ListView.view.count - 1
+            draggable: !model.isCurrent
+            dragShift: root.dragPointerY - (model.index * root.rowStep + root.rowStep / 2)
+            canMoveUp: !model.isCurrent && model.index > root.firstDraggable
+            canMoveDown: !model.isCurrent && model.index < ListView.view.count - 1
+            onDragStarted: root.dragBegin(model.index)
+            onDragMoved: scenePosition => root.dragUpdate(scenePosition)
+            onDragEnded: root.dragEnd()
             onPlayNowRequested: root.send({ type: "play_now", entry: entryId })
             onPlayNextRequested: {
-                // `to` is the final index; removing an earlier entry shifts
-                // the current one down by one.
-                const to = model.index < root.currentIndex ? root.currentIndex : root.currentIndex + 1
-                root.send({ type: "move", entry: entryId, to: Math.max(0, to) })
+                // Only entries after the current one are listed, so the
+                // final index is right behind it.
+                root.send({ type: "move", entry: entryId, to: root.currentIndex + 1 })
             }
             onRemoveRequested: root.send({ type: "remove", entry: entryId })
-            onMoveRequested: delta => root.send({ type: "move", entry: entryId, to: model.index + delta })
+            // `to` is the final index in the full queue.
+            onMoveRequested: delta => root.send({ type: "move", entry: entryId, to: model.fullIndex + delta })
+        }
+
+        // Where the dragged entry would land.
+        Rectangle {
+            visible: root.dragFrom >= 0 && !root.dragCancel && root.dragTarget !== root.dragFrom
+            x: 8
+            width: list.width - 30
+            height: 3
+            radius: 1.5
+            z: 20
+            color: Appearance.colors.primary
+            y: root.dragTarget > root.dragFrom ? (root.dragTarget + 1) * root.rowStep - 2 : root.dragTarget * root.rowStep - 2
         }
     }
 }

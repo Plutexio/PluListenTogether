@@ -11,6 +11,7 @@ Rectangle {
     property string durationText
     property string artwork
     property string kind
+    property string addTooltip: qsTr("Dodaj na koniec kolejki")
 
     signal addRequested()
     signal playNextRequested()
@@ -56,7 +57,7 @@ Rectangle {
             symbol: "add"
             size: 38
             iconSize: 21
-            tooltip: qsTr("Dodaj na koniec kolejki")
+            tooltip: root.addTooltip
             onClicked: root.addRequested()
         }
     }

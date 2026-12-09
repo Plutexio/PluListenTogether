@@ -26,7 +26,8 @@ Item {
 
     property var pages: [
         { name: qsTr("Teraz gra"), symbol: "play_circle", shape: "cookie9" },
-        { name: qsTr("Szukaj"), symbol: "search", shape: "flower" }
+        { name: qsTr("Szukaj"), symbol: "search", shape: "flower" },
+        { name: qsTr("Biblioteka"), symbol: "library_music", shape: "clover8" }
     ]
 
     // The window's top edge moves it, here as on the top bar.

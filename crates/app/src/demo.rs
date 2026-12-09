@@ -4,7 +4,8 @@
 
 use plulistentogether_client_core::spotify::library::PlaylistInfo;
 use plulistentogether_protocol::{
-    Member, MemberId, MemberStatus, Playback, Prep, QueueEntry, SessionState, Source, Track,
+    Command, Member, MemberId, MemberStatus, Playback, Prep, QueueEntry, RepeatMode, SessionState,
+    Source, Track,
 };
 
 /// Who "I" am in the demo.
@@ -12,6 +13,8 @@ pub const ME: MemberId = 1;
 /// Position of the current track at the start of the demo, in ms.
 pub const START_POSITION_MS: u64 = 83_000;
 const ENTRIES: u64 = 120;
+/// The entry playing at the start of the demo; the ones before it are history.
+pub const CURRENT: u64 = 3;
 
 const LONG_TITLE: &str = "Bardzo długi tytuł utworu, który nie mieści się w żadnym wierszu: wersja rozszerzona z koncertu na żywo, 2019 remaster (feat. wielu gości)";
 
@@ -99,11 +102,12 @@ pub fn demo_state() -> SessionState {
         name: "Wieczór z muzyką".into(),
         version: 1,
         queue,
+        // Entries 1 and 2 are already played: "Ostatnio grane" has content.
         playback: Playback::Playing {
-            entry: 1,
+            entry: CURRENT,
             anchor: 0,
         },
-        repeat: Default::default(),
+        repeat: RepeatMode::Queue,
         members: vec![
             Member {
                 id: ME,
@@ -125,6 +129,124 @@ pub fn demo_state() -> SessionState {
             },
         ],
     }
+}
+
+fn index_of(state: &SessionState, entry: u64) -> Option<usize> {
+    state.queue.iter().position(|e| e.id == entry)
+}
+
+fn current_entry(state: &SessionState) -> Option<u64> {
+    match state.playback {
+        Playback::Idle => None,
+        Playback::Playing { entry, .. }
+        | Playback::Paused { entry, .. }
+        | Playback::Waiting { entry, .. } => Some(entry),
+    }
+}
+
+fn play(state: &mut SessionState, idx: usize) {
+    state.playback = match state.queue.get(idx) {
+        Some(e) => Playback::Playing {
+            entry: e.id,
+            anchor: 0,
+        },
+        None => Playback::Idle,
+    };
+}
+
+/// What the demo does with a command, so the pages can be tried without a
+/// server (`Move` keeps the server's meaning: `to` is the final index in the
+/// full queue). Anything not handled is ignored.
+pub fn apply(state: &mut SessionState, command: &Command, nick: &str) {
+    let current = current_entry(state).and_then(|id| index_of(state, id));
+    match command {
+        Command::Add { tracks, next } => {
+            let mut id = state.queue.iter().map(|e| e.id).max().unwrap_or(0);
+            let entries: Vec<QueueEntry> = tracks
+                .iter()
+                .map(|t| {
+                    id += 1;
+                    QueueEntry {
+                        id,
+                        track: t.clone(),
+                        added_by: nick.into(),
+                        prep: Prep::Ready,
+                    }
+                })
+                .collect();
+            let at = if *next {
+                current.map_or(0, |c| c + 1)
+            } else {
+                state.queue.len()
+            };
+            state.queue.splice(at..at, entries);
+        }
+        Command::Remove { entry } => {
+            if let Some(i) = index_of(state, *entry) {
+                state.queue.remove(i);
+                if current_entry(state) == Some(*entry) {
+                    play(state, i);
+                }
+            }
+        }
+        Command::Move { entry, to } => {
+            if let Some(i) = index_of(state, *entry)
+                && *to < state.queue.len()
+            {
+                let e = state.queue.remove(i);
+                state.queue.insert(*to, e);
+            }
+        }
+        Command::PlayNow { entry } => {
+            if let Some(i) = index_of(state, *entry) {
+                play(state, i);
+            }
+        }
+        Command::Skip { from } => {
+            if current_entry(state) == Some(*from) {
+                let next = current.map_or(0, |c| c + 1);
+                match (state.repeat, next >= state.queue.len()) {
+                    (RepeatMode::Queue, true) => play(state, 0),
+                    (_, true) => state.playback = Playback::Idle,
+                    _ => play(state, next),
+                }
+            }
+        }
+        Command::Previous { from } => {
+            if current_entry(state) == Some(*from) {
+                play(state, current.map_or(0, |c| c.saturating_sub(1)));
+            }
+        }
+        Command::Pause => {
+            if let Playback::Playing { entry, .. } = state.playback {
+                state.playback = Playback::Paused {
+                    entry,
+                    position_ms: 0,
+                };
+            }
+        }
+        Command::Play => {
+            if let Playback::Paused { entry, .. } = state.playback {
+                state.playback = Playback::Playing { entry, anchor: 0 };
+            }
+        }
+        Command::SetRepeat { mode } => state.repeat = *mode,
+        Command::Shuffle => {
+            let from = current.map_or(0, |c| c + 1);
+            // A fixed-seed shuffle: the demo only has to look shuffled.
+            let mut seed = 0x2545_F491_4F6C_DD1Du64 ^ state.version;
+            let from = from.min(state.queue.len());
+            let tail = &mut state.queue[from..];
+            for i in (1..tail.len()).rev() {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                tail.swap(i, (seed >> 33) as usize % (i + 1));
+            }
+        }
+        Command::Seek { .. } => {}
+    }
+    state.version += 1;
 }
 
 /// The demo's Spotify playlists: twelve, with covers on most.
@@ -242,7 +364,11 @@ mod tests {
         for source in [Source::Spotify, Source::Youtube, Source::Soundcloud] {
             assert!(s.queue.iter().any(|e| e.track.source == source));
         }
-        assert!(matches!(s.playback, Playback::Playing { entry: 1, .. }));
+        assert!(matches!(
+            s.playback,
+            Playback::Playing { entry: CURRENT, .. }
+        ));
+        assert_eq!(s.repeat, RepeatMode::Queue);
     }
 
     #[test]
@@ -259,6 +385,68 @@ mod tests {
                 .iter()
                 .all(|c| !c.contains("hsl(") && c.contains("stop-color='%23") && !c.contains('#'))
         );
+    }
+
+    fn ids(s: &SessionState) -> Vec<u64> {
+        s.queue.iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn demo_has_history() {
+        let s = demo_state();
+        let idx = s.queue.iter().position(|e| e.id == CURRENT).unwrap();
+        assert!(idx >= 2, "history needs entries before the current one");
+    }
+
+    #[test]
+    fn demo_move_uses_full_queue_indices() {
+        let mut s = demo_state();
+        // Entry 5 sits at index 4; move it right after the current entry (3).
+        apply(&mut s, &Command::Move { entry: 5, to: 3 }, "ala");
+        assert_eq!(&ids(&s)[..6], [1, 2, 3, 5, 4, 6]);
+        assert!(matches!(s.playback, Playback::Playing { entry: 3, .. }));
+        // Out of range is ignored.
+        let before = ids(&s);
+        apply(
+            &mut s,
+            &Command::Move {
+                entry: 5,
+                to: 9_999,
+            },
+            "ala",
+        );
+        assert_eq!(ids(&s), before);
+    }
+
+    #[test]
+    fn demo_repeat_shuffle_add() {
+        let mut s = demo_state();
+        apply(
+            &mut s,
+            &Command::SetRepeat {
+                mode: RepeatMode::One,
+            },
+            "ala",
+        );
+        assert_eq!(s.repeat, RepeatMode::One);
+        let (head, tail) = (ids(&s)[..3].to_vec(), ids(&s)[3..].to_vec());
+        apply(&mut s, &Command::Shuffle, "ala");
+        assert_eq!(&ids(&s)[..3], head, "history and current stay put");
+        let mut shuffled = ids(&s)[3..].to_vec();
+        assert_ne!(shuffled, tail);
+        shuffled.sort();
+        assert_eq!(shuffled, tail, "same entries");
+        let n = s.queue.len();
+        apply(
+            &mut s,
+            &Command::Add {
+                tracks: vec![track(1)],
+                next: true,
+            },
+            "ala",
+        );
+        assert_eq!(s.queue.len(), n + 1);
+        assert_eq!(s.queue[3].added_by, "ala");
     }
 
     #[test]

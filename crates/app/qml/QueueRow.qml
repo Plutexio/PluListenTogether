@@ -19,7 +19,15 @@ RippleButton {
     property bool isCurrent: false
     property bool canMoveUp: false
     property bool canMoveDown: false
+    /// Upcoming entries show a handle to drag them by.
+    property bool draggable: false
+    /// While this row is being dragged: how far the pointer pulled it.
+    property real dragShift: 0
+    readonly property bool dragging: dragHandler.active
 
+    signal dragStarted()
+    signal dragMoved(point scenePosition)
+    signal dragEnded()
     signal playNowRequested()
     signal playNextRequested()
     signal removeRequested()
@@ -34,17 +42,34 @@ RippleButton {
     leftPadding: 8
     rightPadding: 4
     onDoubleClicked: root.playNowRequested()
+    z: dragging ? 10 : 1
+    transform: Translate {
+        y: root.dragging ? root.dragShift : 0
+    }
 
     contentItem: Item {
+        // The current entry shows that it plays; the ones to come, a handle.
         MaterialSymbol {
             id: marker
             x: 0
             anchors.verticalCenter: parent.verticalCenter
             width: 24
-            text: root.isCurrent ? "graphic_eq" : ""
+            text: root.isCurrent ? "graphic_eq" : root.draggable ? "drag_indicator" : ""
             iconSize: 20
-            fill: 1
-            color: Appearance.colors.onSecondaryContainer
+            fill: root.isCurrent ? 1 : 0
+            color: root.isCurrent ? Appearance.colors.onSecondaryContainer : Appearance.colors.onSurfaceVariant
+
+            HoverHandler {
+                enabled: root.draggable
+                cursorShape: Qt.SizeAllCursor
+            }
+            DragHandler {
+                id: dragHandler
+                enabled: root.draggable
+                target: null
+                onCentroidChanged: if (active) root.dragMoved(centroid.scenePosition)
+                onActiveChanged: active ? root.dragStarted() : root.dragEnded()
+            }
         }
         Artwork {
             id: art
