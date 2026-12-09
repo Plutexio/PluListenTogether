@@ -17,8 +17,9 @@ extern "C" int plt_run_app(int argc, char **argv, void (*after_exec)()) {
 
   QQmlApplicationEngine engine;
   engine.load(QUrl(QStringLiteral("qrc:/qt/qml/PluListenTogether/qml/Main.qml")));
-
-  int code = app.exec();
+  // Without a window there is nothing to quit from: fail instead of running on
+  // unseen. The reasons are already on stderr.
+  int code = engine.rootObjects().isEmpty() ? 1 : app.exec();
   // Before the engine and the application go: quiet the sound and close the
   // connection first.
   if (after_exec)

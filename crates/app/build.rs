@@ -18,7 +18,11 @@ fn files_under(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             files_under(&path, extension, out);
         } else if path.extension().is_some_and(|e| e == extension) {
-            out.push(path);
+            // These paths become resource paths (qrc aliases, qmldir entries),
+            // which take `/`: Windows' `\` would leave every file in the
+            // module's top folder, so relative imports such as
+            // "../design/ShapePaths.js" miss and the singletons go unmarked.
+            out.push(PathBuf::from(path.to_string_lossy().replace('\\', "/")));
         }
     }
 }

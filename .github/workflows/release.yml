@@ -51,6 +51,20 @@ jobs:
           }
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/google/fonts/a0e3dbcdc3a3ecfafff3f071159ae0221628922d/ofl/googlesansflex/OFL.txt" -OutFile PluListenTogether/fonts/OFL.txt
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/google/material-design-icons/737e3324305806514d7909874fa1818ae1808232/LICENSE" -OutFile PluListenTogether/fonts/LICENSE-MaterialSymbols.txt
+      # The packaged app must get as far as its window: a QML module that does
+      # not load makes it quit at once with the reasons on stderr.
+      - name: Smoke test (the window loads)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          $p = Start-Process -FilePath PluListenTogether/plulistentogether.exe -PassThru -RedirectStandardOutput smoke.out -RedirectStandardError smoke.err
+          Start-Sleep -Seconds 15
+          $exited = $p.HasExited
+          if (-not $exited) { Stop-Process -Id $p.Id -Force }
+          Get-Content smoke.err
+          if ($exited) { throw "the app quit at start (exit code $($p.ExitCode))" }
       - name: Archive
         shell: pwsh
         env:
