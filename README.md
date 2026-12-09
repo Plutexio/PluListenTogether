@@ -22,11 +22,23 @@ at run time. The easiest way to run it is Docker.
 
 ### Running
 
+On the server, from a clone of this repository:
+
 ```sh
+git clone https://github.com/Plutexio/PluListenTogether.git plulistentogether
+cd plulistentogether
 cp .env.example .env        # then set PLT_SERVER_KEY
-docker compose up -d --build
-curl http://127.0.0.1:7880/health     # ok
+chmod 600 .env
+scripts/deploy-server.sh
 ```
+
+The script builds and starts the container and waits until
+`http://127.0.0.1:7880/health` answers `ok`. Run it again to update: it does
+`git pull --ff-only` first (`--no-pull` deploys the checked-out commit as it
+is, and `--prune` removes dangling Docker images afterwards). It refuses to
+run with local changes to tracked files, and never writes `.env` or
+`compose.override.yaml`. Use `compose.override.yaml` for settings that belong
+to one host only, such as DNS servers for the container.
 
 `PLT_SERVER_KEY` is required and must be at least 32 characters (generate one
 with `openssl rand -hex 32`). Whoever knows it can create sessions; joining a
