@@ -11,9 +11,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg libgl1-mesa-dev libxkbcommon-dev libvulkan-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.*
+          arch: linux_gcc_64
+          modules: qtshadertools
+          cache: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -21,30 +27,74 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      # The app's tests are part of the workspace run above; build it as a
+      # release binary too so the packaging jobs cannot be the first to fail.
+      - run: cargo build --release -p plulistentogether
 
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p plulistentogether-cli
-      - run: cargo test -p plulistentogether-client-core --lib
-      - uses: actions/upload-artifact@v4
+      - uses: jurplel/install-qt-action@v4
         with:
-          name: plt-cli-windows-x86_64
-          path: target/release/plt-cli.exe
+          version: 6.8.*
+          arch: win64_msvc2022_64
+          modules: qtshadertools
+          cache: true
+      - run: cargo build --release -p plulistentogether -p plulistentogether-cli
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path PluListenTogether | Out-Null
+          Copy-Item target/release/plulistentogether.exe PluListenTogether/
+          Copy-Item target/release/plt-cli.exe PluListenTogether/
+          Copy-Item LICENSE PluListenTogether/
+          windeployqt --release --qmldir crates/app/qml PluListenTogether/plulistentogether.exe
+      - name: Fonts (Google Sans Flex, Material Symbols Rounded)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path PluListenTogether/fonts | Out-Null
+          $fonts = @(
+            @{ File = "GoogleSansFlex.ttf"; Sha = "c31a482fbecbf2e07e6890134d20078723aadf732c9b9c6c9a44f86f8265b6fe";
+               Url = "https://raw.githubusercontent.com/google/fonts/a0e3dbcdc3a3ecfafff3f071159ae0221628922d/ofl/googlesansflex/GoogleSansFlex%5BGRAD,ROND,opsz,slnt,wdth,wght%5D.ttf" },
+            @{ File = "MaterialSymbolsRounded.ttf"; Sha = "95b24392bb49efd1bc3e92cff4e2452ad094461bab7c97e7d8723fab97e330ca";
+               Url = "https://raw.githubusercontent.com/google/material-design-icons/737e3324305806514d7909874fa1818ae1808232/variablefont/MaterialSymbolsRounded%5BFILL,GRAD,opsz,wght%5D.ttf" }
+          )
+          foreach ($f in $fonts) {
+            $out = "PluListenTogether/fonts/$($f.File)"
+            Invoke-WebRequest -Uri $f.Url -OutFile $out
+            if ((Get-FileHash $out -Algorithm SHA256).Hash.ToLower() -ne $f.Sha) { throw "checksum mismatch for $($f.File)" }
+          }
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/google/fonts/a0e3dbcdc3a3ecfafff3f071159ae0221628922d/ofl/googlesansflex/OFL.txt" -OutFile PluListenTogether/fonts/OFL.txt
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/google/material-design-icons/737e3324305806514d7909874fa1818ae1808232/LICENSE" -OutFile PluListenTogether/fonts/LICENSE-MaterialSymbols.txt
+      - run: cargo test -p plulistentogether-client-core --lib
+      - run: cargo test -p plulistentogether
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plulistentogether-windows-x86_64
+          path: PluListenTogether
 
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgl1-mesa-dev libxkbcommon-dev libvulkan-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.*
+          arch: linux_gcc_64
+          modules: qtshadertools
+          cache: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p plulistentogether-cli
-      - uses: actions/upload-artifact@v4
+      - run: cargo build --release -p plulistentogether -p plulistentogether-cli
+      # Needs the system's Qt 6.6+ at run time; the distro package is Plan 4.
+      - uses: actions/upload-artifact@v7
         with:
-          name: plt-cli-linux-x86_64
-          path: target/release/plt-cli
+          name: plulistentogether-linux-x86_64
+          path: |
+            target/release/plulistentogether
+            target/release/plt-cli

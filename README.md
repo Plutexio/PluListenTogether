@@ -74,6 +74,36 @@ is enough: `docker compose restart`. Rebuild with
 | `PLT_YTDLP` | `yt-dlp` | Path to the yt-dlp binary |
 | `PLT_LOG` | `info` | Log filter (`tracing` syntax, e.g. `debug`) |
 
+## App
+
+`plulistentogether` is the desktop app (Qt 6.6+, Linux and Windows) with the
+look of PluScreenTime. Windows: unpack the `.zip` from
+[Releases](../../releases) and run `plulistentogether.exe` (the `fonts/` folder
+beside it holds the two typefaces). Linux: build it with
+`cargo build --release -p plulistentogether`; this needs Qt 6.6+ with Quick,
+QuickControls2 and ShaderTools (`qsb`), plus the ALSA headers.
+
+Screens (all in Polish):
+
+- **Connect**: server address, server key (only to create a session), nick,
+  session name and password. Everything but the password is remembered.
+- **Teraz gra**: cover, wavy progress bar (drag to seek), previous, play/pause,
+  next, local volume, and the queue (the menu of an entry plays it now, plays
+  it next, moves it up or down or removes it).
+- **Szukaj**: Spotify, YouTube or SoundCloud search, and a field for a link to a
+  track, album or playlist.
+- **Ustawienia** (bottom of the drawer): the Spotify account, sound (device,
+  volume, delay per device), appearance and diagnostics (with log export).
+
+Settings, themes and logs live where `plt-cli` keeps them (see below), in the
+same `settings.toml`, plus `app.toml` and `themes/` for the app's own
+preferences. For screenshots and testing: `--demo` (a made-up session, no
+network), `--page now|search`, `--open appearance|spotify|audio|diagnostics`,
+`--screenshot FILE [--screenshot-delay MS]`, `--size WxH`, `--search TEXT`,
+`--source sp|yt|sc`, and `--connect-test create|join` (connects with the saved
+fields; the session comes from `PLT_TEST_SESSION` and `PLT_TEST_PASSWORD`).
+`PLT_FONT_DIR` points at a folder with the fonts.
+
 ## Test client `plt-cli`
 
 `plt-cli` is a console client that plays YouTube, SoundCloud and Spotify
