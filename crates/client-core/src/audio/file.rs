@@ -261,7 +261,11 @@ impl DecodeJob {
 }
 
 /// Copies a decoded buffer into interleaved stereo f32.
-fn to_stereo(buf: &GenericAudioBufferRef<'_>, scratch: &mut Vec<f32>, out: &mut Vec<f32>) {
+pub(crate) fn to_stereo(
+    buf: &GenericAudioBufferRef<'_>,
+    scratch: &mut Vec<f32>,
+    out: &mut Vec<f32>,
+) {
     let channels = buf.spec().channels().count().max(1);
     let frames = buf.frames();
     scratch.resize(buf.samples_interleaved(), 0.0);
