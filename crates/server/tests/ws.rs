@@ -3,6 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use futures_util::SinkExt;
 use plulistentogether_protocol::*;
 use plulistentogether_server::media::fake::FakeFetcher;
 
@@ -465,4 +466,142 @@ async fn hundred_track_add_fits_message_limit() {
         matches!(m, ServerMsg::CommandResult { error: None, .. }),
         "{m:?}"
     );
+}
+
+#[tokio::test]
+async fn connection_limit_returns_503() {
+    let s = start_with(
+        FakeFetcher::new(),
+        Opts {
+            max_connections: Some(2),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let _a = Client::connect(&s).await;
+    let _b = Client::connect(&s).await;
+    let err = tokio_tungstenite::connect_async(format!("ws://{}/ws", s.addr))
+        .await
+        .expect_err("third connection is refused");
+    assert!(
+        matches!(&err, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 503),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn idle_unjoined_connection_is_closed() {
+    let s = start_with(
+        FakeFetcher::new(),
+        Opts {
+            join_deadline: Some(Duration::from_millis(300)),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let mut c = hello(&s, None).await;
+    // Said hello, never joined: the server hangs up.
+    let closed = tokio::time::timeout(Duration::from_secs(5), c.recv())
+        .await
+        .expect("the server should close the connection");
+    assert!(closed.is_none());
+}
+
+#[tokio::test]
+async fn joined_connection_ignores_the_join_deadline() {
+    let s = start_with(
+        FakeFetcher::new(),
+        Opts {
+            join_deadline: Some(Duration::from_millis(300)),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let (mut a, _) = Client::in_session(&s, "room", "ala", true).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    a.send(&ClientMsg::RequestState).await;
+    a.recv_until(|m| matches!(m, ServerMsg::State { .. })).await;
+}
+
+#[tokio::test]
+async fn oversized_message_closes() {
+    let s = start(FakeFetcher::new()).await;
+    let mut c = hello(&s, None).await;
+    let big = format!(
+        r#"{{"type":"ping","client_time":1,"pad":"{}"}}"#,
+        "x".repeat(300 * 1024)
+    );
+    // The send itself may fail if the server already hung up.
+    let _ =
+        c.ws.send(tokio_tungstenite::tungstenite::Message::text(big))
+            .await;
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(m) = c.recv().await {
+            assert!(
+                !matches!(m, ServerMsg::Pong { .. }),
+                "the oversized message was processed"
+            );
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the connection should be closed");
+    let body = reqwest::get(format!("http://{}/health", s.addr))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "ok");
+}
+
+#[tokio::test]
+async fn message_flood_closes() {
+    let s = start(FakeFetcher::new()).await;
+    let mut c = hello(&s, None).await;
+    for _ in 0..16 {
+        c.send(&ClientMsg::Ping { client_time: 1 }).await;
+    }
+    for _ in 0..16 {
+        c.recv_until(|m| matches!(m, ServerMsg::Pong { .. })).await;
+    }
+    let mut c = hello(&s, None).await;
+    for _ in 0..200 {
+        // The server may close while we are still writing.
+        if c.ws
+            .send(tokio_tungstenite::tungstenite::Message::text(
+                r#"{"type":"ping","client_time":1}"#,
+            ))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while c.recv().await.is_some() {}
+    })
+    .await;
+    assert!(closed.is_ok(), "a flood should close the connection");
+}
+
+#[tokio::test]
+async fn request_state_is_rate_limited() {
+    let s = start(FakeFetcher::new()).await;
+    let (mut c, _) = Client::in_session(&s, "room", "ala", true).await;
+    // Let the state broadcasts of joining pass.
+    while tokio::time::timeout(Duration::from_millis(100), c.recv())
+        .await
+        .is_ok_and(|m| m.is_some())
+    {}
+    for _ in 0..10 {
+        c.send(&ClientMsg::RequestState).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut states = 0;
+    while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(300), c.recv()).await {
+        if matches!(m, ServerMsg::State { .. }) {
+            states += 1;
+        }
+    }
+    assert!((1..=2).contains(&states), "{states} states");
 }

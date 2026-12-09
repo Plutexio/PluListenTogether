@@ -10,7 +10,7 @@ use plulistentogether_protocol::{
     ClientMsg, ErrorCode, ErrorInfo, MemberId, PROTOCOL_VERSION, ServerMsg, Source,
 };
 use tokio::sync::{broadcast, mpsc};
-use tokio::time::{Instant, interval_at, timeout};
+use tokio::time::{Instant, interval_at, sleep_until, timeout};
 
 use crate::actor::{JoinedSession, SessionHandle};
 use crate::app::AppState;
@@ -26,6 +26,18 @@ const MAX_NICK_CHARS: usize = 32;
 pub const MAX_FAILED_JOINS_PER_CONNECTION: u32 = 3;
 /// Searches and link lookups one connection may have running at once.
 pub const MAX_PENDING_FETCHES_PER_CONNECTION: usize = 2;
+/// Largest message (and frame) a client may send. A hundred-track `Add` is
+/// about 40 KiB, so this leaves plenty of room.
+pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+/// How long a connection may take from opening to being in a session.
+pub const JOIN_DEADLINE: Duration = Duration::from_secs(30);
+/// A client that does not read for this long is dropped.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Messages per second after which a connection is closed. A client syncing
+/// its clock sends bursts of pings, so this is generous.
+pub const MAX_MESSAGES_PER_SEC: u32 = 50;
+/// `RequestState` more often than this is ignored.
+pub const STATE_REQUEST_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 enum Conn {
     AwaitHello,
@@ -33,7 +45,7 @@ enum Conn {
     InSession {
         handle: SessionHandle,
         member: MemberId,
-        events: broadcast::Receiver<Arc<ServerMsg>>,
+        events: broadcast::Receiver<Arc<str>>,
     },
 }
 
@@ -45,23 +57,37 @@ fn error(code: ErrorCode, message: &str) -> ServerMsg {
 
 async fn send(socket: &mut WebSocket, msg: &ServerMsg) -> bool {
     let text = serde_json::to_string(msg).expect("server messages serialize");
-    socket.send(Message::text(text)).await.is_ok()
+    send_text(socket, &text).await
 }
 
-async fn next_event(conn: &mut Conn) -> Result<Arc<ServerMsg>, broadcast::error::RecvError> {
+/// Sends an already serialized message. `false` when the connection is gone or
+/// does not take it within [`SEND_TIMEOUT`].
+async fn send_text(socket: &mut WebSocket, text: &str) -> bool {
+    matches!(
+        timeout(SEND_TIMEOUT, socket.send(Message::text(text))).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn next_event(conn: &mut Conn) -> Result<Arc<str>, broadcast::error::RecvError> {
     match conn {
         Conn::InSession { events, .. } => events.recv().await,
         _ => std::future::pending().await,
     }
 }
 
-pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
+/// `_guards` (connection limits) stay alive as long as the connection.
+pub async fn handle<G>(mut socket: WebSocket, state: AppState, ip: IpAddr, _guards: G) {
     let mut conn = Conn::AwaitHello;
+    let join_deadline = Instant::now() + state.limits.join_deadline;
+    let mut window_start = Instant::now();
+    let mut window_count = 0u32;
+    let mut last_state_request: Option<Instant> = None;
     let mut failed_joins = 0u32;
     let pending_fetches = Arc::new(AtomicUsize::new(0));
     // Results of searches and link resolving come back through here, so a slow
     // yt-dlp never blocks the connection.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let (out_tx, mut out_rx) = mpsc::channel::<ServerMsg>(32);
     let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
 
     loop {
@@ -77,6 +103,16 @@ pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
                         continue;
                     }
                 };
+                let now = Instant::now();
+                if now.duration_since(window_start) >= Duration::from_secs(1) {
+                    window_start = now;
+                    window_count = 0;
+                }
+                window_count += 1;
+                if window_count > MAX_MESSAGES_PER_SEC {
+                    send(&mut socket, &error(ErrorCode::BadMessage, "too many messages")).await;
+                    break;
+                }
                 let msg = match serde_json::from_str::<ClientMsg>(&text) {
                     Ok(m) => m,
                     Err(e) => {
@@ -85,6 +121,14 @@ pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
                         continue;
                     }
                 };
+                if matches!(msg, ClientMsg::RequestState) {
+                    if last_state_request
+                        .is_some_and(|t| now.duration_since(t) < STATE_REQUEST_MIN_INTERVAL)
+                    {
+                        continue;
+                    }
+                    last_state_request = Some(now);
+                }
                 match on_message(msg, &mut conn, &state, &out_tx, ip, &mut failed_joins, &pending_fetches)
                     .await {
                     Step::Reply(replies) => {
@@ -101,7 +145,7 @@ pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
                 }
             }
             event = next_event(&mut conn) => match event {
-                Ok(msg) => if !send(&mut socket, &msg).await { break },
+                Ok(msg) => if !send_text(&mut socket, &msg).await { break },
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // We missed some states: the full snapshot replaces them.
                     let Conn::InSession { handle, .. } = &conn else { continue };
@@ -119,7 +163,14 @@ pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
                 if !send(&mut socket, &msg).await { break }
             }
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break }
+                if !matches!(
+                    timeout(SEND_TIMEOUT, socket.send(Message::Ping(Vec::new().into()))).await,
+                    Ok(Ok(()))
+                ) { break }
+            }
+            () = sleep_until(join_deadline), if !matches!(conn, Conn::InSession { .. }) => {
+                // Nobody joined in time: do not keep the slot.
+                break;
             }
         }
     }
@@ -213,7 +264,7 @@ async fn on_message(
     msg: ClientMsg,
     conn: &mut Conn,
     state: &AppState,
-    out: &mpsc::UnboundedSender<ServerMsg>,
+    out: &mpsc::Sender<ServerMsg>,
     ip: IpAddr,
     failed_joins: &mut u32,
     pending_fetches: &Arc<AtomicUsize>,
@@ -336,7 +387,7 @@ async fn on_message(
                         }
                         Err(_) => failed(request_id, ErrorCode::SearchFailed, "search timed out"),
                     };
-                    let _ = out.send(reply);
+                    let _ = out.send(reply).await;
                 });
                 Step::Reply(Vec::new())
             }
@@ -376,7 +427,7 @@ async fn on_message(
                             failed(request_id, ErrorCode::ResolveFailed, "resolving timed out")
                         }
                     };
-                    let _ = out.send(reply);
+                    let _ = out.send(reply).await;
                 });
                 Step::Reply(Vec::new())
             }

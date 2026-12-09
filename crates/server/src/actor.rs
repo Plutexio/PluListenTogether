@@ -18,7 +18,7 @@ use crate::media::Downloads;
 use crate::media::cache::Pins;
 use crate::session::Session;
 
-const EVENT_CAPACITY: usize = 256;
+const EVENT_CAPACITY: usize = 16;
 
 #[derive(Clone)]
 pub struct ActorContext {
@@ -33,7 +33,8 @@ pub struct ActorContext {
 pub struct JoinedSession {
     pub member_id: MemberId,
     pub state: SessionState,
-    pub events: broadcast::Receiver<Arc<ServerMsg>>,
+    /// Messages already serialized, so every member shares one rendering.
+    pub events: broadcast::Receiver<Arc<str>>,
 }
 
 enum Msg {
@@ -135,7 +136,7 @@ impl Drop for OnDrop {
 
 struct Actor {
     session: Session,
-    events: broadcast::Sender<Arc<ServerMsg>>,
+    events: broadcast::Sender<Arc<str>>,
     sent_version: u64,
     /// Set while the session has no members.
     expires_at: Option<Instant>,
@@ -297,13 +298,19 @@ impl Actor {
         self.sync_pins();
         if self.session.version() != self.sent_version {
             self.sent_version = self.session.version();
-            let _ = self.events.send(Arc::new(ServerMsg::State {
+            self.broadcast(&ServerMsg::State {
                 state: self.session.snapshot(),
-            }));
+            });
         }
         for notice in notices {
-            let _ = self.events.send(Arc::new(ServerMsg::Notice { notice }));
+            self.broadcast(&ServerMsg::Notice { notice });
         }
+    }
+
+    /// Serializes once for all subscribers.
+    fn broadcast(&self, msg: &ServerMsg) {
+        let text = serde_json::to_string(msg).expect("server messages serialize");
+        let _ = self.events.send(Arc::from(text));
     }
 }
 
@@ -365,10 +372,10 @@ mod tests {
         (h, expired)
     }
 
-    fn drain(rx: &mut broadcast::Receiver<Arc<ServerMsg>>) -> Vec<ServerMsg> {
+    fn drain(rx: &mut broadcast::Receiver<Arc<str>>) -> Vec<ServerMsg> {
         let mut v = Vec::new();
         while let Ok(m) = rx.try_recv() {
-            v.push((*m).clone());
+            v.push(serde_json::from_str(&m).unwrap());
         }
         v
     }
@@ -544,6 +551,35 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!e.pins.is_pinned(&x));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_are_serialized_once() {
+        let e = env(Duration::from_secs(60));
+        let (h, _) = spawn(&e);
+        let mut j = h.join("ala".into()).await.unwrap().unwrap();
+        let mut other = h.join("ola".into()).await.unwrap().unwrap();
+        while j.events.try_recv().is_ok() {}
+        while other.events.try_recv().is_ok() {}
+        h.command(
+            j.member_id,
+            Command::Add {
+                tracks: vec![sp("a", 5000)],
+                next: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let version = h.snapshot().await.unwrap().version;
+        let a = j.events.try_recv().unwrap();
+        let b = other.events.try_recv().unwrap();
+        // The very same allocation: serialized once, shared by everyone.
+        assert!(Arc::ptr_eq(&a, &b));
+        let ServerMsg::State { state } = serde_json::from_str(&a).unwrap() else {
+            panic!("not a state: {a}");
+        };
+        assert_eq!(state.version, version);
     }
 
     #[tokio::test(start_paused = true)]

@@ -12,6 +12,7 @@ use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::fake::FakeFetcher;
 use plulistentogether_server::media::{Downloads, MediaCache};
 use plulistentogether_server::registry::Registry;
+use plulistentogether_server::ws;
 use plulistentogether_server::{AppState, serve};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -32,6 +33,8 @@ pub struct Opts {
     pub max_failures: Option<u32>,
     pub client_ip_header: Option<String>,
     pub fetch_concurrency: Option<usize>,
+    pub max_connections: Option<usize>,
+    pub join_deadline: Option<Duration>,
 }
 
 pub async fn start(fake: FakeFetcher) -> TestServer {
@@ -62,7 +65,9 @@ pub async fn start_with(fake: FakeFetcher, opts: Opts) -> TestServer {
         clock,
         limits: Arc::new(
             Limits::new(opts.max_failures.unwrap_or(10), Duration::from_secs(600), 2)
-                .with_fetch_concurrency(opts.fetch_concurrency.unwrap_or(4)),
+                .with_fetch_concurrency(opts.fetch_concurrency.unwrap_or(4))
+                .with_max_connections(opts.max_connections.unwrap_or(256))
+                .with_join_deadline(opts.join_deadline.unwrap_or(ws::JOIN_DEADLINE)),
         ),
         client_ip_header: opts.client_ip_header,
     };

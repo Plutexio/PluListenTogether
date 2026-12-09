@@ -80,7 +80,8 @@ async fn main() -> anyhow::Result<()> {
                 config.auth_window,
                 config.hash_concurrency,
             )
-            .with_fetch_concurrency(config.fetch_concurrency),
+            .with_fetch_concurrency(config.fetch_concurrency)
+            .with_max_connections(config.max_connections),
         ),
         client_ip_header: config.client_ip_header.clone(),
     };

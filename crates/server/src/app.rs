@@ -62,10 +62,14 @@ async fn ws_upgrade(
         peer.map(|Extension(ConnectInfo(addr))| addr),
         state.client_ip_header.as_deref(),
     );
+    // Both limits are held until the connection ends.
+    let Some(guards) = state.limits.connection_guards(ip) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     upgrade
-        // Commands and track lists are small; this only bounds abuse.
-        .max_message_size(1 << 20)
-        .on_upgrade(move |socket| ws::handle(socket, state, ip))
+        .max_message_size(ws::MAX_MESSAGE_BYTES)
+        .max_frame_size(ws::MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| ws::handle(socket, state, ip, guards))
 }
 
 #[derive(Deserialize)]

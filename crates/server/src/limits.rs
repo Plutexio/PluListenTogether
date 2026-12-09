@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use plulistentogether_protocol::{ErrorCode, ErrorInfo};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 /// Counts failed logins per IP in a sliding window. Successful logins never
@@ -68,6 +68,59 @@ impl AttemptLimiter {
 }
 
 pub const DEFAULT_FETCH_CONCURRENCY: usize = 4;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+/// Open connections one IP may hold.
+pub const MAX_CONNECTIONS_PER_IP: usize = 16;
+
+/// Counts open connections per IP. Entries disappear with their last guard.
+#[derive(Clone, Default)]
+pub struct PerIpCounter(Arc<Mutex<HashMap<IpAddr, usize>>>);
+
+pub struct PerIpGuard {
+    map: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl PerIpCounter {
+    pub fn try_acquire(&self, ip: IpAddr) -> Option<PerIpGuard> {
+        let mut map = self.0.lock().unwrap();
+        let n = map.entry(ip).or_insert(0);
+        if *n >= MAX_CONNECTIONS_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(PerIpGuard {
+            map: self.0.clone(),
+            ip,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Drop for PerIpGuard {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if let Some(n) = map.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
+
+/// Keeps a connection's places in the global and per-IP limits.
+pub struct ConnectionGuards {
+    _slot: OwnedSemaphorePermit,
+    _ip: PerIpGuard,
+}
 
 pub struct Limits {
     pub attempts: AttemptLimiter,
@@ -75,6 +128,12 @@ pub struct Limits {
     pub hashing: Arc<Semaphore>,
     /// Searches and link lookups running yt-dlp at the same time.
     pub fetches: Arc<Semaphore>,
+    /// Open WebSocket connections overall.
+    pub connections: Arc<Semaphore>,
+    pub per_ip: PerIpCounter,
+    /// How long a connection may stay without joining a session. A field so
+    /// that tests can shorten it.
+    pub join_deadline: Duration,
 }
 
 impl Limits {
@@ -83,7 +142,31 @@ impl Limits {
             attempts: AttemptLimiter::new(max_failures, window),
             hashing: Arc::new(Semaphore::new(hash_concurrency.max(1))),
             fetches: Arc::new(Semaphore::new(DEFAULT_FETCH_CONCURRENCY)),
+            connections: Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS)),
+            per_ip: PerIpCounter::default(),
+            join_deadline: crate::ws::JOIN_DEADLINE,
         }
+    }
+
+    pub fn with_max_connections(mut self, n: usize) -> Limits {
+        self.connections = Arc::new(Semaphore::new(n.max(1)));
+        self
+    }
+
+    pub fn with_join_deadline(mut self, d: Duration) -> Limits {
+        self.join_deadline = d;
+        self
+    }
+
+    /// A place for one more connection from `ip`, or `None` when the server
+    /// or the IP has too many already.
+    pub fn connection_guards(&self, ip: IpAddr) -> Option<ConnectionGuards> {
+        let slot = self.connections.clone().try_acquire_owned().ok()?;
+        let ip = self.per_ip.try_acquire(ip)?;
+        Some(ConnectionGuards {
+            _slot: slot,
+            _ip: ip,
+        })
     }
 
     pub fn with_fetch_concurrency(mut self, n: usize) -> Limits {
@@ -124,6 +207,20 @@ mod tests {
                 .is_err()
         );
         assert!(l.check(ip(1), t0 + window).is_ok());
+    }
+
+    #[test]
+    fn per_ip_counter() {
+        let c = PerIpCounter::default();
+        let mut guards: Vec<_> = (0..MAX_CONNECTIONS_PER_IP)
+            .map(|_| c.try_acquire(ip(1)).expect("room"))
+            .collect();
+        assert!(c.try_acquire(ip(1)).is_none());
+        let other = c.try_acquire(ip(2)).expect("another IP is fine");
+        drop(guards.pop());
+        let again = c.try_acquire(ip(1)).expect("room after a drop");
+        drop((guards, other, again));
+        assert!(c.is_empty());
     }
 
     #[test]
