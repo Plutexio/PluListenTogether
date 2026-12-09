@@ -25,6 +25,9 @@ pub const MAX_QUEUE: usize = 1000;
 pub const RESTART_THRESHOLD_MS: u64 = 3000;
 /// The most members one session holds.
 pub const MAX_MEMBERS: usize = 20;
+/// The most entries waiting for their download at once, so one session
+/// cannot flood the downloader.
+pub const MAX_PREPARING: usize = 100;
 
 /// A track length as a signed time span, saturating instead of wrapping.
 fn dur(ms: u64) -> i64 {
@@ -240,6 +243,21 @@ impl Session {
                 self.validate_tracks(&mut tracks)?;
                 if tracks.is_empty() {
                     return Ok(out);
+                }
+                let preparing = self
+                    .queue
+                    .iter()
+                    .filter(|e| matches!(e.prep, Prep::Preparing { .. }))
+                    .count()
+                    + tracks
+                        .iter()
+                        .filter(|t| t.source != Source::Spotify)
+                        .count();
+                if preparing > MAX_PREPARING {
+                    return Err(ErrorInfo::new(
+                        ErrorCode::QueueFull,
+                        "too many tracks are still downloading",
+                    ));
                 }
                 let overflow = (self.queue.len() + tracks.len()).saturating_sub(MAX_QUEUE);
                 if overflow > self.played_count() {
@@ -1569,5 +1587,35 @@ mod tests {
             panic!("status");
         };
         assert_eq!(reason.chars().count(), 200);
+    }
+
+    #[test]
+    fn preparing_limit() {
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
+        let yt_batch =
+            |from: usize, n: usize| (from..from + n).map(|i| yt(&i.to_string(), 5000)).collect();
+        add(&mut s, m, yt_batch(0, 100));
+        let v = s.version();
+        let err = s
+            .apply(
+                m,
+                Command::Add {
+                    tracks: yt_batch(100, 1),
+                    next: false,
+                },
+                0,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::QueueFull);
+        assert_eq!(err.message, "too many tracks are still downloading");
+        assert_eq!(s.version(), v);
+        // Spotify tracks need no download.
+        add(&mut s, m, vec![sp(SP_ID, 5000)]);
+        assert_eq!(s.queue().len(), 101);
+        // Downloads that finish make room again.
+        let first = s.queue()[0].track.track_ref();
+        s.set_prep(&first, Prep::Ready, 0);
+        add(&mut s, m, yt_batch(100, 1));
     }
 }

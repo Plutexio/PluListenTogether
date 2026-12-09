@@ -18,6 +18,9 @@ struct Inner {
     fail_downloads: AtomicBool,
     fail_searches: AtomicBool,
     hang_downloads: AtomicBool,
+    block_fetches: AtomicBool,
+    fetch_gate: Gate,
+    fetch_starts: AtomicUsize,
     download_bytes: AtomicUsize,
     download_delay_ms: AtomicUsize,
     calls: AtomicUsize,
@@ -29,6 +32,13 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct FakeFetcher {
     inner: Arc<Inner>,
+}
+
+struct Gate(tokio::sync::Semaphore);
+impl Default for Gate {
+    fn default() -> Gate {
+        Gate(tokio::sync::Semaphore::new(0))
+    }
 }
 
 struct ActiveGuard<'a>(&'a Inner);
@@ -73,6 +83,26 @@ impl FakeFetcher {
             .store(d.as_millis() as usize, Ordering::SeqCst);
         self.clone()
     }
+    /// Searches and resolves start but do not finish until
+    /// [`FakeFetcher::release_fetches`].
+    pub fn block_fetches(&self) -> Self {
+        self.inner.block_fetches.store(true, Ordering::SeqCst);
+        self.clone()
+    }
+    pub fn release_fetches(&self) {
+        self.inner.block_fetches.store(false, Ordering::SeqCst);
+        self.inner.fetch_gate.0.add_permits(1000);
+    }
+    /// How many searches and resolves have started.
+    pub fn fetch_starts(&self) -> usize {
+        self.inner.fetch_starts.load(Ordering::SeqCst)
+    }
+    async fn fetch_gate(&self) {
+        self.inner.fetch_starts.fetch_add(1, Ordering::SeqCst);
+        if self.inner.block_fetches.load(Ordering::SeqCst) {
+            self.inner.fetch_gate.0.acquire().await.unwrap().forget();
+        }
+    }
     pub fn download_calls(&self) -> usize {
         self.inner.calls.load(Ordering::SeqCst)
     }
@@ -85,6 +115,7 @@ impl FakeFetcher {
 #[async_trait]
 impl Fetcher for FakeFetcher {
     async fn search(&self, _: Source, _: &str, limit: usize) -> anyhow::Result<Vec<Track>> {
+        self.fetch_gate().await;
         if self.inner.fail_searches.load(Ordering::SeqCst) {
             bail!("fake search failure");
         }
@@ -100,6 +131,7 @@ impl Fetcher for FakeFetcher {
     }
 
     async fn resolve(&self, _: &str, max: usize) -> anyhow::Result<Resolved> {
+        self.fetch_gate().await;
         if self.inner.fail_searches.load(Ordering::SeqCst) {
             bail!("fake resolve failure");
         }

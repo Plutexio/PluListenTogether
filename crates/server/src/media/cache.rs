@@ -114,6 +114,30 @@ impl MediaCache {
         self.dir.join(file_name(t, ".part.m4a"))
     }
 
+    /// Whether the files are far over the limit, which only happens when the
+    /// live queues pin more than the cache may hold. New downloads then wait
+    /// for the queues to shrink.
+    pub fn over_hard_limit(&self) -> bool {
+        self.inner.lock().unwrap().total > self.limit_bytes.saturating_mul(2)
+    }
+
+    /// Deletes what an unfinished download of `t` left in the directory:
+    /// partial files and yt-dlp's `.ytdl` state, whatever their extension.
+    pub async fn remove_leftovers(&self, t: &TrackRef) {
+        let prefix = file_name(t, "");
+        let Ok(mut dir) = tokio::fs::read_dir(&self.dir).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(rest) = name.strip_prefix(&prefix)
+                && (rest.starts_with(".part") || rest.starts_with(".ytdl"))
+            {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
+    }
+
     pub fn contains(&self, t: &TrackRef) -> bool {
         self.inner
             .lock()
@@ -191,6 +215,27 @@ mod tests {
         assert!(!c.contains(&t("b")));
         assert!(c.path_for(&t("a")).exists() && c.path_for(&t("c")).exists());
         assert!(!c.path_for(&t("b")).exists());
+    }
+
+    #[tokio::test]
+    async fn leftovers_of_a_download_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = MediaCache::open(dir.path().to_owned(), 100, Pins::default()).unwrap();
+        let base = c.path_for(&t("a")).with_extension("");
+        let other = c.path_for(&t("b")).with_extension("");
+        let names = [
+            (&base, ".part.m4a"),
+            (&base, ".part.webm"),
+            (&base, ".part.webm.part"),
+            (&base, ".ytdl"),
+            (&other, ".part.m4a"),
+        ];
+        for (b, ext) in names {
+            fs::write(format!("{}{ext}", b.display()), b"x").unwrap();
+        }
+        c.remove_leftovers(&t("a")).await;
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1);
     }
 
     #[test]

@@ -312,6 +312,7 @@ fn limited() -> Opts {
     Opts {
         max_failures: Some(3),
         client_ip_header: Some("cf-connecting-ip".into()),
+        ..Opts::default()
     }
 }
 
@@ -359,4 +360,109 @@ async fn correct_password_never_counts() {
         c.recv_until(|m| matches!(m, ServerMsg::Joined { .. }))
             .await;
     }
+}
+
+async fn search(c: &mut Client, request_id: u64) {
+    c.send(&ClientMsg::Search {
+        request_id,
+        source: Source::Youtube,
+        query: "q".into(),
+    })
+    .await;
+}
+
+async fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn third_parallel_search_is_refused() {
+    let fake = FakeFetcher::new().block_fetches();
+    let s = start(fake.clone()).await;
+    let (mut c, _) = Client::in_session(&s, "room", "ala", true).await;
+    for id in 1..=3 {
+        search(&mut c, id).await;
+    }
+    let m = c
+        .recv_until(|m| matches!(m, ServerMsg::RequestFailed { .. }))
+        .await;
+    assert!(matches!(
+        m,
+        ServerMsg::RequestFailed { request_id: 3, error }
+            if error.code == ErrorCode::SearchFailed && error.message == "too many requests at once"
+    ));
+    fake.release_fetches();
+    // The first two finish normally and free their places.
+    for _ in 0..2 {
+        c.recv_until(|m| matches!(m, ServerMsg::SearchResults { .. }))
+            .await;
+    }
+    search(&mut c, 4).await;
+    c.recv_until(|m| matches!(m, ServerMsg::SearchResults { request_id: 4, .. }))
+        .await;
+}
+
+#[tokio::test]
+async fn fetch_waits_for_global_permit() {
+    let fake = FakeFetcher::new().block_fetches();
+    let s = start_with(
+        fake.clone(),
+        Opts {
+            fetch_concurrency: Some(1),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let (mut a, _) = Client::in_session(&s, "room", "ala", true).await;
+    let (mut b, _) = Client::in_session(&s, "room", "bob", false).await;
+    search(&mut a, 1).await;
+    wait_for("the first search", || fake.fetch_starts() == 1).await;
+    search(&mut b, 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fake.fetch_starts(), 1, "the second search must wait");
+    fake.release_fetches();
+    a.recv_until(|m| matches!(m, ServerMsg::SearchResults { .. }))
+        .await;
+    b.recv_until(|m| matches!(m, ServerMsg::SearchResults { .. }))
+        .await;
+    assert_eq!(fake.fetch_starts(), 2);
+}
+
+#[tokio::test]
+async fn hundred_track_add_fits_message_limit() {
+    let s = start(FakeFetcher::new()).await;
+    let (mut c, _) = Client::in_session(&s, "room", "ala", true).await;
+    let tracks: Vec<Track> = (0..100)
+        .map(|i| Track {
+            source: Source::Youtube,
+            id: format!("{i:0>11}"),
+            title: "t".repeat(100),
+            artists: vec!["a".repeat(40)],
+            duration_ms: 200_000,
+            artwork_url: Some(format!("https://i.ytimg.com/vi/{i:0>11}/hqdefault.jpg")),
+        })
+        .collect();
+    let json = serde_json::to_string(&ClientMsg::Command {
+        request_id: 1,
+        command: Command::Add {
+            tracks,
+            next: false,
+        },
+    })
+    .unwrap();
+    assert!(json.len() < 256 * 1024, "{} bytes", json.len());
+    c.send_raw(&json).await;
+    let m = c
+        .recv_until(|m| matches!(m, ServerMsg::CommandResult { .. }))
+        .await;
+    assert!(
+        matches!(m, ServerMsg::CommandResult { error: None, .. }),
+        "{m:?}"
+    );
 }

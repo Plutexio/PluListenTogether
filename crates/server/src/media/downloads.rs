@@ -84,6 +84,11 @@ impl Downloads {
 }
 
 async fn run(fetcher: &dyn Fetcher, cache: &MediaCache, job: &Job, timeout: Duration) -> Prep {
+    if cache.over_hard_limit() {
+        return Prep::Failed {
+            reason: "server cache is full".into(),
+        };
+    }
     let part = cache.part_path_for(&job.track);
     let tx = &job.tx;
     let report = move |p: f32| {
@@ -101,7 +106,7 @@ async fn run(fetcher: &dyn Fetcher, cache: &MediaCache, job: &Job, timeout: Dura
     match result {
         Ok(()) => Prep::Ready,
         Err(reason) => {
-            let _ = tokio::fs::remove_file(&part).await;
+            cache.remove_leftovers(&job.track).await;
             tracing::warn!(track = ?job.track, %reason, "download failed");
             Prep::Failed { reason }
         }
@@ -186,6 +191,26 @@ mod tests {
             panic!("not failed")
         };
         assert!(reason.contains("timeout"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn refuses_when_cache_over_hard_limit() {
+        let fake = FakeFetcher::new();
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Pins::default();
+        let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 10, pins.clone()).unwrap());
+        // Pinned, so eviction cannot make room: 25 bytes against a limit of 10.
+        pins.pin(&t("big"));
+        std::fs::write(cache.path_for(&t("big")), [0u8; 25]).unwrap();
+        cache.insert(&t("big")).unwrap();
+        assert!(cache.over_hard_limit());
+        let d = Downloads::new(Arc::new(fake.clone()), cache, 2, Duration::from_secs(5));
+        let mut rx = d.ensure(&t("new"));
+        let Prep::Failed { reason } = settle(&mut rx).await else {
+            panic!("not failed")
+        };
+        assert_eq!(reason, "server cache is full");
+        assert_eq!(fake.download_calls(), 0);
     }
 
     #[tokio::test(start_paused = true)]

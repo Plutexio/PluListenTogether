@@ -74,11 +74,14 @@ async fn main() -> anyhow::Result<()> {
         fetcher,
         cache,
         clock,
-        limits: Arc::new(Limits::new(
-            config.auth_max_failures,
-            config.auth_window,
-            config.hash_concurrency,
-        )),
+        limits: Arc::new(
+            Limits::new(
+                config.auth_max_failures,
+                config.auth_window,
+                config.hash_concurrency,
+            )
+            .with_fetch_concurrency(config.fetch_concurrency),
+        ),
         client_ip_header: config.client_ip_header.clone(),
     };
 

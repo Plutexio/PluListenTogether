@@ -67,10 +67,14 @@ impl AttemptLimiter {
     }
 }
 
+pub const DEFAULT_FETCH_CONCURRENCY: usize = 4;
+
 pub struct Limits {
     pub attempts: AttemptLimiter,
     /// Argon2 uses a lot of memory and CPU: only a few hashes run at once.
     pub hashing: Arc<Semaphore>,
+    /// Searches and link lookups running yt-dlp at the same time.
+    pub fetches: Arc<Semaphore>,
 }
 
 impl Limits {
@@ -78,7 +82,13 @@ impl Limits {
         Limits {
             attempts: AttemptLimiter::new(max_failures, window),
             hashing: Arc::new(Semaphore::new(hash_concurrency.max(1))),
+            fetches: Arc::new(Semaphore::new(DEFAULT_FETCH_CONCURRENCY)),
         }
+    }
+
+    pub fn with_fetch_concurrency(mut self, n: usize) -> Limits {
+        self.fetches = Arc::new(Semaphore::new(n.max(1)));
+        self
     }
 }
 

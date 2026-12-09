@@ -31,6 +31,7 @@ pub struct TestServer {
 pub struct Opts {
     pub max_failures: Option<u32>,
     pub client_ip_header: Option<String>,
+    pub fetch_concurrency: Option<usize>,
 }
 
 pub async fn start(fake: FakeFetcher) -> TestServer {
@@ -59,11 +60,10 @@ pub async fn start_with(fake: FakeFetcher, opts: Opts) -> TestServer {
         fetcher: Arc::new(fake.clone()),
         cache: cache.clone(),
         clock,
-        limits: Arc::new(Limits::new(
-            opts.max_failures.unwrap_or(10),
-            Duration::from_secs(600),
-            2,
-        )),
+        limits: Arc::new(
+            Limits::new(opts.max_failures.unwrap_or(10), Duration::from_secs(600), 2)
+                .with_fetch_concurrency(opts.fetch_concurrency.unwrap_or(4)),
+        ),
         client_ip_header: opts.client_ip_header,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

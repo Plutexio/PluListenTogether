@@ -20,6 +20,7 @@ pub struct Config {
     /// Header with the real client IP behind a proxy; `None` when empty.
     pub client_ip_header: Option<String>,
     pub hash_concurrency: usize,
+    pub fetch_concurrency: usize,
     pub auth_max_failures: u32,
     pub auth_window: Duration,
 }
@@ -74,6 +75,7 @@ impl Config {
             ytdlp: parse(&get, "PLT_YTDLP", PathBuf::from("yt-dlp"))?,
             client_ip_header,
             hash_concurrency: hash_concurrency.max(1),
+            fetch_concurrency: parse::<usize>(&get, "PLT_FETCH_CONCURRENCY", 4)?.max(1),
             auth_max_failures: parse(&get, "PLT_AUTH_MAX_FAILURES", 10)?,
             auth_window: secs("PLT_AUTH_WINDOW_SECS", 600)?,
         })
@@ -126,6 +128,7 @@ mod tests {
         assert_eq!(c.ytdlp, PathBuf::from("yt-dlp"));
         assert_eq!(c.client_ip_header.as_deref(), Some("cf-connecting-ip"));
         assert_eq!(c.hash_concurrency, 2);
+        assert_eq!(c.fetch_concurrency, 4);
         assert_eq!(c.auth_max_failures, 10);
         assert_eq!(c.auth_window, Duration::from_secs(600));
     }
@@ -138,10 +141,12 @@ mod tests {
             ("PLT_HASH_CONCURRENCY", "0"),
             ("PLT_AUTH_MAX_FAILURES", "3"),
             ("PLT_AUTH_WINDOW_SECS", "60"),
+            ("PLT_FETCH_CONCURRENCY", "0"),
         ]))
         .unwrap();
         assert_eq!(c.client_ip_header, None);
         assert_eq!(c.hash_concurrency, 1);
+        assert_eq!(c.fetch_concurrency, 1);
         assert_eq!(c.auth_max_failures, 3);
         assert_eq!(c.auth_window, Duration::from_secs(60));
     }

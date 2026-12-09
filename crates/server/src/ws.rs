@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
@@ -23,6 +24,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_NICK_CHARS: usize = 32;
 /// A connection that fails to log in this many times is closed.
 pub const MAX_FAILED_JOINS_PER_CONNECTION: u32 = 3;
+/// Searches and link lookups one connection may have running at once.
+pub const MAX_PENDING_FETCHES_PER_CONNECTION: usize = 2;
 
 enum Conn {
     AwaitHello,
@@ -55,6 +58,7 @@ async fn next_event(conn: &mut Conn) -> Result<Arc<ServerMsg>, broadcast::error:
 pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
     let mut conn = Conn::AwaitHello;
     let mut failed_joins = 0u32;
+    let pending_fetches = Arc::new(AtomicUsize::new(0));
     // Results of searches and link resolving come back through here, so a slow
     // yt-dlp never blocks the connection.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
@@ -81,7 +85,8 @@ pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
                         continue;
                     }
                 };
-                match on_message(msg, &mut conn, &state, &out_tx, ip, &mut failed_joins).await {
+                match on_message(msg, &mut conn, &state, &out_tx, ip, &mut failed_joins, &pending_fetches)
+                    .await {
                     Step::Reply(replies) => {
                         let mut open = true;
                         for r in replies {
@@ -211,6 +216,7 @@ async fn on_message(
     out: &mpsc::UnboundedSender<ServerMsg>,
     ip: IpAddr,
     failed_joins: &mut u32,
+    pending_fetches: &Arc<AtomicUsize>,
 ) -> Step {
     // Ping works in every state.
     if let ClientMsg::Ping { client_time } = msg {
@@ -308,20 +314,28 @@ async fn on_message(
                         "spotify is searched by the client",
                     ));
                 }
-                let (fetcher, out) = (state.fetcher.clone(), out.clone());
+                let Some(pending) = PendingFetch::start(pending_fetches) else {
+                    return one(too_many_requests(request_id, ErrorCode::SearchFailed));
+                };
+                let (fetcher, out, slots) = (
+                    state.fetcher.clone(),
+                    out.clone(),
+                    state.limits.fetches.clone(),
+                );
                 tokio::spawn(async move {
-                    let reply =
-                        match timeout(FETCH_TIMEOUT, fetcher.search(source, &query, SEARCH_LIMIT))
-                            .await
-                        {
-                            Ok(Ok(tracks)) => ServerMsg::SearchResults { request_id, tracks },
-                            Ok(Err(e)) => {
-                                failed(request_id, ErrorCode::SearchFailed, &format!("{e:#}"))
-                            }
-                            Err(_) => {
-                                failed(request_id, ErrorCode::SearchFailed, "search timed out")
-                            }
-                        };
+                    let _pending = pending;
+                    let reply = match timeout(FETCH_TIMEOUT, async {
+                        let _slot = slots.acquire_owned().await;
+                        fetcher.search(source, &query, SEARCH_LIMIT).await
+                    })
+                    .await
+                    {
+                        Ok(Ok(tracks)) => ServerMsg::SearchResults { request_id, tracks },
+                        Ok(Err(e)) => {
+                            failed(request_id, ErrorCode::SearchFailed, &format!("{e:#}"))
+                        }
+                        Err(_) => failed(request_id, ErrorCode::SearchFailed, "search timed out"),
+                    };
                     let _ = out.send(reply);
                 });
                 Step::Reply(Vec::new())
@@ -334,9 +348,22 @@ async fn on_message(
                         "only YouTube and SoundCloud links can be resolved by the server",
                     ));
                 }
-                let (fetcher, out) = (state.fetcher.clone(), out.clone());
+                let Some(pending) = PendingFetch::start(pending_fetches) else {
+                    return one(too_many_requests(request_id, ErrorCode::ResolveFailed));
+                };
+                let (fetcher, out, slots) = (
+                    state.fetcher.clone(),
+                    out.clone(),
+                    state.limits.fetches.clone(),
+                );
                 tokio::spawn(async move {
-                    let reply = match timeout(FETCH_TIMEOUT, fetcher.resolve(&url, MAX_ADD)).await {
+                    let _pending = pending;
+                    let reply = match timeout(FETCH_TIMEOUT, async {
+                        let _slot = slots.acquire_owned().await;
+                        fetcher.resolve(&url, MAX_ADD).await
+                    })
+                    .await
+                    {
                         Ok(Ok(r)) => ServerMsg::Resolved {
                             request_id,
                             tracks: r.tracks,
@@ -360,6 +387,28 @@ async fn on_message(
             | ClientMsg::JoinSession { .. } => unreachable!("handled before"),
         },
     }
+}
+
+/// One search or lookup of a connection in progress; counts itself out when
+/// dropped, however the task ends.
+struct PendingFetch(Arc<AtomicUsize>);
+
+impl PendingFetch {
+    fn start(counter: &Arc<AtomicUsize>) -> Option<PendingFetch> {
+        let before = counter.fetch_add(1, Ordering::SeqCst);
+        let guard = PendingFetch(counter.clone());
+        (before < MAX_PENDING_FETCHES_PER_CONNECTION).then_some(guard)
+    }
+}
+
+impl Drop for PendingFetch {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn too_many_requests(request_id: u64, code: ErrorCode) -> ServerMsg {
+    failed(request_id, code, "too many requests at once")
 }
 
 fn failed(request_id: u64, code: ErrorCode, message: &str) -> ServerMsg {
