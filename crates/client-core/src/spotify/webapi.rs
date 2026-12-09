@@ -21,33 +21,37 @@ pub fn http_client() -> anyhow::Result<reqwest::Client> {
         .build()?)
 }
 
+/// One track object as the Web API returns it (search results, liked songs):
+/// the cover is the first album image. `None` for an unplayable track or one
+/// missing a field.
+pub fn parse_track(t: &serde_json::Value) -> Option<Track> {
+    if t["is_playable"].as_bool() == Some(false) {
+        return None;
+    }
+    Some(Track {
+        source: Source::Spotify,
+        id: t["id"].as_str()?.to_string(),
+        title: t["name"].as_str()?.to_string(),
+        artists: t["artists"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        duration_ms: t["duration_ms"].as_u64()?,
+        artwork_url: t["album"]["images"][0]["url"].as_str().map(str::to_string),
+    })
+}
+
 /// Reads the `tracks.items` of a `/v1/search?type=track` response. Tracks
-/// with `is_playable == false` are dropped; the cover is the first album image.
+/// with `is_playable == false` are dropped.
 pub fn parse_search(json: &serde_json::Value) -> Vec<Track> {
     let Some(items) = json["tracks"]["items"].as_array() else {
         return Vec::new();
     };
-    items
-        .iter()
-        .filter(|t| t["is_playable"].as_bool() != Some(false))
-        .filter_map(|t| {
-            Some(Track {
-                source: Source::Spotify,
-                id: t["id"].as_str()?.to_string(),
-                title: t["name"].as_str()?.to_string(),
-                artists: t["artists"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x["name"].as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                duration_ms: t["duration_ms"].as_u64()?,
-                artwork_url: t["album"]["images"][0]["url"].as_str().map(str::to_string),
-            })
-        })
-        .collect()
+    items.iter().filter_map(parse_track).collect()
 }
 
 pub async fn search(

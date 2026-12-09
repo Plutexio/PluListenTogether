@@ -93,6 +93,19 @@ pub mod qobject {
         #[qinvokable]
         fn refresh_devices(self: Pin<&mut Self>);
 
+        /// Loads the Spotify playlists: `libraryPlaylists` or `libraryFailed`.
+        #[qinvokable]
+        fn library_load(self: Pin<&mut Self>);
+
+        /// Loads one playlist's tracks (`"liked"` is the liked songs):
+        /// `libraryTracks` or `libraryFailed`.
+        #[qinvokable]
+        fn library_open(self: Pin<&mut Self>, id: &QString);
+
+        /// Adds tracks (a JSON array of `track_json` objects).
+        #[qinvokable]
+        fn add_tracks(self: Pin<&mut Self>, json: &QString, next: bool);
+
         #[qinvokable]
         fn spotify_login(self: Pin<&mut Self>);
 
@@ -108,6 +121,15 @@ pub mod qobject {
 
         #[qsignal]
         fn search_results(self: Pin<&mut Self>, request_id: i32, json: &QString);
+
+        #[qsignal]
+        fn library_playlists(self: Pin<&mut Self>, json: &QString);
+
+        #[qsignal]
+        fn library_tracks(self: Pin<&mut Self>, id: &QString, json: &QString, truncated: bool);
+
+        #[qsignal]
+        fn library_failed(self: Pin<&mut Self>, message: &QString);
 
         #[qsignal]
         fn search_failed(self: Pin<&mut Self>, request_id: i32, message: &QString);
@@ -136,15 +158,16 @@ use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use plulistentogether_client_core::LIBRARY_LIKED_MAX;
 use plulistentogether_client_core::audio::output::Output;
 use plulistentogether_client_core::client::{ClientEvent, ListenClient, position_ms};
 use plulistentogether_client_core::clock::LocalClock;
 use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
 use plulistentogether_client_core::settings::Settings;
-use plulistentogether_client_core::spotify::SpotifyAccount;
+use plulistentogether_client_core::spotify::{SpotifyAccount, library, links, webapi};
 use plulistentogether_client_core::text::{error_text, notice_text, status_text};
 use plulistentogether_client_core::{logging, paths};
-use plulistentogether_protocol::{Command, Source};
+use plulistentogether_protocol::{Command, Source, Track};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -585,6 +608,108 @@ impl qobject::Listen {
                 match core.client.read().await.as_ref() {
                     Some(client) => match client.add_link(&url, next).await {
                         Ok((n, truncated)) => (view::added_text(n, truncated), false),
+                        Err(text) => (text, true),
+                    },
+                    None => ("Brak połączenia z serwerem.".to_string(), true),
+                }
+            };
+            let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), is_error));
+        });
+    }
+
+    pub fn library_load(self: Pin<&mut Self>) {
+        let core = self.core();
+        let qt = self.qt_thread();
+        core.handle.clone().spawn(async move {
+            let result = if core.demo {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if flag("--spotify-logged-out") {
+                    Err("Zaloguj się do Spotify.".to_string())
+                } else {
+                    Ok(demo::demo_playlists())
+                }
+            } else {
+                match webapi::http_client() {
+                    Ok(http) => library::playlists(&core.spotify, &http)
+                        .await
+                        .map_err(|e| format!("{e:#}")),
+                    Err(e) => Err(format!("{e:#}")),
+                }
+            };
+            let _ = qt.queue(move |mut l| match result {
+                Ok(list) => {
+                    let json = serde_json::to_value(list).expect("playlists serialize");
+                    l.as_mut().library_playlists(&json_qstring(&json));
+                }
+                Err(text) => l.as_mut().library_failed(&QString::from(&text)),
+            });
+        });
+    }
+
+    pub fn library_open(self: Pin<&mut Self>, id: &QString) {
+        let core = self.core();
+        let qt = self.qt_thread();
+        let id = id.to_string();
+        core.handle.clone().spawn(async move {
+            let result: Result<(Vec<Track>, bool), String> = if core.demo {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok((demo::demo_playlist_tracks(&id), false))
+            } else if id == "liked" {
+                match webapi::http_client() {
+                    Ok(http) => library::liked(&core.spotify, &http, LIBRARY_LIKED_MAX)
+                        .await
+                        .map_err(|e| format!("{e:#}")),
+                    Err(e) => Err(format!("{e:#}")),
+                }
+            } else {
+                links::expand(
+                    &core.spotify,
+                    &links::SpotifyLink::Playlist(id.clone()),
+                    LIBRARY_LIKED_MAX,
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))
+            };
+            let _ = qt.queue(move |mut l| match result {
+                Ok((tracks, truncated)) => {
+                    let json: Vec<_> = tracks.iter().map(view::track_json).collect();
+                    l.as_mut().library_tracks(
+                        &QString::from(&id),
+                        &json_qstring(&serde_json::Value::Array(json)),
+                        truncated,
+                    );
+                }
+                Err(text) => l.as_mut().library_failed(&QString::from(&text)),
+            });
+        });
+    }
+
+    pub fn add_tracks(self: Pin<&mut Self>, json: &QString, next: bool) {
+        let core = self.core();
+        let qt = self.qt_thread();
+        let mut tracks: Vec<Track> = match serde_json::from_str(&json.to_string()) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("bad tracks from the UI: {e}");
+                return;
+            }
+        };
+        let truncated = tracks.len() > links::MAX_COLLECTION;
+        tracks.truncate(links::MAX_COLLECTION);
+        if tracks.is_empty() {
+            return;
+        }
+        let n = tracks.len();
+        core.handle.clone().spawn(async move {
+            let (text, is_error) = if core.demo {
+                (
+                    "Tryb demo: polecenie nie zostało wysłane.".to_string(),
+                    true,
+                )
+            } else {
+                match core.client.read().await.as_ref() {
+                    Some(client) => match client.command(Command::Add { tracks, next }).await {
+                        Ok(()) => (view::added_text(n, truncated), false),
                         Err(text) => (text, true),
                     },
                     None => ("Brak połączenia z serwerem.".to_string(), true),

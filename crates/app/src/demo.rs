@@ -2,6 +2,7 @@
 //! server. Includes the awkward cases (very long title, no cover, a
 //! download in progress or failed, a member that cannot play).
 
+use plulistentogether_client_core::spotify::library::PlaylistInfo;
 use plulistentogether_protocol::{
     Member, MemberId, MemberStatus, Playback, Prep, QueueEntry, SessionState, Source, Track,
 };
@@ -126,6 +127,71 @@ pub fn demo_state() -> SessionState {
     }
 }
 
+/// The demo's Spotify playlists: twelve, with covers on most.
+pub fn demo_playlists() -> Vec<PlaylistInfo> {
+    const NAMES: [&str; 12] = [
+        "Wieczór z muzyką",
+        "Na drogę",
+        "Skupienie",
+        "Bardzo długa nazwa playlisty, która nie zmieści się w jednym wierszu listy biblioteki",
+        "Niedzielny obiad",
+        "Siłownia",
+        "Ulubione z lat 90.",
+        "Spokojnie",
+        "Imprezka",
+        "Do pracy",
+        "Klasyka",
+        "Nowości",
+    ];
+    NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| PlaylistInfo {
+            id: format!("{:022}", i + 1),
+            name: (*name).to_string(),
+            owner: if i % 4 == 0 {
+                "ala".into()
+            } else {
+                "Spotify".into()
+            },
+            image: (i % 5 != 2).then(|| cover((i as u32 * 31 + 10) % 360)),
+            tracks: (7 + i * 13) as u32,
+        })
+        .collect()
+}
+
+/// The demo's liked songs: sixty Spotify tracks.
+pub fn demo_liked() -> Vec<Track> {
+    (1..=60)
+        .map(|i| Track {
+            source: Source::Spotify,
+            id: format!("liked{i}"),
+            title: format!("Polubiony utwór {i}"),
+            artists: vec![format!("Wykonawca {}", i % 7 + 1)],
+            duration_ms: 140_000 + (i * 6_173) % 200_000,
+            artwork_url: (i % 3 != 0).then(|| cover((i * 23 % 360) as u32)),
+        })
+        .collect()
+}
+
+/// The tracks of a demo playlist (`"liked"` is the liked songs).
+pub fn demo_playlist_tracks(id: &str) -> Vec<Track> {
+    if id == "liked" {
+        return demo_liked();
+    }
+    let seed: u64 = id.parse().unwrap_or(1);
+    (1..=(8 + seed % 9))
+        .map(|i| Track {
+            source: Source::Spotify,
+            id: format!("pl{seed}x{i}"),
+            title: format!("Utwór {i} z playlisty {seed}"),
+            artists: vec![format!("Wykonawca {}", (i + seed) % 5 + 1)],
+            duration_ms: 150_000 + (i * 9_001 + seed * 1_000) % 180_000,
+            artwork_url: (i % 2 == 0).then(|| cover(((i + seed) * 37 % 360) as u32)),
+        })
+        .collect()
+}
+
 /// What a demo search returns after its 300 ms.
 pub fn demo_results(source: Source, query: &str) -> Vec<Track> {
     (1..=8)
@@ -193,6 +259,14 @@ mod tests {
                 .iter()
                 .all(|c| !c.contains("hsl(") && c.contains("stop-color='%23") && !c.contains('#'))
         );
+    }
+
+    #[test]
+    fn demo_library_sizes() {
+        assert_eq!(demo_playlists().len(), 12);
+        assert_eq!(demo_liked().len(), 60);
+        assert!(!demo_playlist_tracks("0000000000000000000003").is_empty());
+        assert_eq!(demo_playlist_tracks("liked").len(), 60);
     }
 
     #[test]

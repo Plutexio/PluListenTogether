@@ -1,0 +1,45 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=0&limit=50",
+  "limit": 50,
+  "offset": 0,
+  "total": 3,
+  "previous": null,
+  "next": "https://api.spotify.com/v1/me/playlists?offset=50&limit=50",
+  "items": [
+    {
+      "id": "0000000000000000000001",
+      "name": "Road trip",
+      "owner": {
+        "id": "u1",
+        "display_name": "Ala"
+      },
+      "images": [
+        {
+          "url": "https://i.scdn.co/image/aaa",
+          "height": 640,
+          "width": 640
+        }
+      ],
+      "tracks": {
+        "href": "x",
+        "total": 42
+      },
+      "public": false,
+      "type": "playlist"
+    },
+    {
+      "id": "0000000000000000000002",
+      "name": "Focus",
+      "owner": {
+        "id": "bob_the_user"
+      },
+      "images": [],
+      "tracks": {
+        "href": "x",
+        "total": 7
+      },
+      "public": false,
+      "type": "playlist"
+    }
+  ]
+}

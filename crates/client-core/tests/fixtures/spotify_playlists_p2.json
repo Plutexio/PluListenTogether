@@ -1,0 +1,32 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=50&limit=50",
+  "limit": 50,
+  "offset": 50,
+  "total": 3,
+  "previous": "x",
+  "next": null,
+  "items": [
+    null,
+    {
+      "id": "0000000000000000000003",
+      "name": "Evening",
+      "owner": {
+        "id": "u3",
+        "display_name": "Ala"
+      },
+      "images": [
+        {
+          "url": "https://i.scdn.co/image/ccc",
+          "height": 640,
+          "width": 640
+        }
+      ],
+      "tracks": {
+        "href": "x",
+        "total": 120
+      },
+      "public": false,
+      "type": "playlist"
+    }
+  ]
+}

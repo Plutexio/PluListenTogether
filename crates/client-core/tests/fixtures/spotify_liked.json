@@ -1,0 +1,97 @@
+{
+  "href": "x",
+  "limit": 50,
+  "offset": 0,
+  "total": 5,
+  "next": "https://api.spotify.com/v1/me/tracks?offset=50&limit=50",
+  "items": [
+    {
+      "added_at": "2026-01-01T00:00:00Z",
+      "track": {
+        "id": "T000000000000000000001",
+        "name": "One",
+        "duration_ms": 200001,
+        "is_playable": true,
+        "type": "track",
+        "artists": [
+          {
+            "name": "Artist 1"
+          }
+        ],
+        "album": {
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/t1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "added_at": "x",
+      "track": {
+        "id": "T000000000000000000002",
+        "name": "Two",
+        "duration_ms": 200002,
+        "is_playable": true,
+        "type": "track",
+        "artists": [
+          {
+            "name": "Artist 2"
+          }
+        ],
+        "album": {
+          "images": []
+        }
+      }
+    },
+    {
+      "added_at": "x",
+      "track": null
+    },
+    {
+      "added_at": "x",
+      "track": {
+        "id": "T000000000000000000003",
+        "name": "Gone",
+        "duration_ms": 200003,
+        "is_playable": false,
+        "type": "track",
+        "artists": [
+          {
+            "name": "Artist 3"
+          }
+        ],
+        "album": {
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/t3"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "added_at": "x",
+      "track": {
+        "id": "T000000000000000000004",
+        "name": "Four",
+        "duration_ms": 200004,
+        "is_playable": true,
+        "type": "track",
+        "artists": [
+          {
+            "name": "Artist 4"
+          }
+        ],
+        "album": {
+          "images": [
+            {
+              "url": "https://i.scdn.co/image/t4"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
