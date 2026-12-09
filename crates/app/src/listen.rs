@@ -123,6 +123,11 @@ pub mod qobject {
         #[qinvokable]
         fn export_logs(self: Pin<&mut Self>);
 
+        /// Turns the system integrations on or off (media keys, Discord);
+        /// the QML side calls it with the preferences at start and on change.
+        #[qinvokable]
+        fn set_integrations(self: Pin<&mut Self>, media_keys: bool, discord: bool);
+
         #[qsignal]
         fn search_results(self: Pin<&mut Self>, request_id: i32, json: &QString);
 
@@ -176,6 +181,7 @@ use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
+use crate::media_controls::{self, MediaControlsHandle};
 use crate::{demo, view};
 
 /// How long closing may take before the process stops waiting.
@@ -356,6 +362,20 @@ pub struct ListenRust {
     settings: QString,
     core: Arc<Core>,
     next_request: i32,
+    integrations: Integrations,
+}
+
+/// The system integrations, owned by the Qt thread (the Windows media
+/// controls are tied to it).
+#[derive(Default)]
+struct Integrations {
+    media_keys: bool,
+    media: Option<MediaControlsHandle>,
+    /// The system has no media service (no D-Bus session): do not retry
+    /// every second; toggling the switch tries again.
+    media_failed: bool,
+    /// The session JSON last parsed, and what it parsed to.
+    parsed: (String, Option<serde_json::Value>),
 }
 
 impl Default for ListenRust {
@@ -376,6 +396,7 @@ impl Default for ListenRust {
             settings,
             core,
             next_request: 0,
+            integrations: Integrations::default(),
         }
     }
 }
@@ -412,6 +433,21 @@ impl qobject::Listen {
         core.handle.clone().spawn(async move {
             wait_for_termination().await;
             let _ = qt.queue(|mut listen| listen.as_mut().quit_requested());
+        });
+        // Media controls and Discord follow the session about once a second
+        // (and at once when it changes, see `refresh_integrations`).
+        let qt = self.qt_thread();
+        core.handle.clone().spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                if qt
+                    .queue(|mut listen| listen.as_mut().refresh_integrations())
+                    .is_err()
+                {
+                    return;
+                }
+            }
         });
         self.as_mut().refresh_devices();
 
@@ -554,7 +590,10 @@ impl qobject::Listen {
         if core.demo {
             // No server: the demo applies the command to its own session.
             let json = demo_apply(&core, &command);
-            let _ = qt.queue(move |mut l| l.as_mut().set_session(json));
+            let _ = qt.queue(move |mut l| {
+                l.as_mut().set_session(json);
+                l.as_mut().refresh_integrations();
+            });
             return;
         }
         let task_core = core.clone();
@@ -896,6 +935,48 @@ impl qobject::Listen {
         });
     }
 
+    pub fn set_integrations(mut self: Pin<&mut Self>, media_keys: bool, discord: bool) {
+        let integrations = &mut self.as_mut().rust_mut().get_mut().integrations;
+        if integrations.media_keys != media_keys {
+            integrations.media_keys = media_keys;
+            integrations.media = None; // off, or a fresh start
+            integrations.media_failed = false;
+        }
+        let _ = discord;
+        self.refresh_integrations();
+    }
+
+    /// Brings media controls and Discord up to date with the session shown.
+    /// Cheap and never waits for the system: they only get messages.
+    fn refresh_integrations(mut self: Pin<&mut Self>) {
+        let in_session = self.phase().to_string() == "session";
+        let session = if in_session {
+            self.session().to_string()
+        } else {
+            String::new()
+        };
+        let position = self.as_ref().position_ms();
+        let position = (position >= 0.0).then_some(position as u64);
+        let qt = self.qt_thread();
+        let rust = self.as_mut().rust_mut().get_mut();
+        let integrations = &mut rust.integrations;
+        if integrations.parsed.0 != session {
+            let view = serde_json::from_str(&session).ok();
+            integrations.parsed = (session, view);
+        }
+        let view = integrations.parsed.1.clone().unwrap_or_default();
+
+        if integrations.media_keys {
+            if integrations.media.is_none() && !integrations.media_failed {
+                integrations.media = start_media(qt);
+                integrations.media_failed = integrations.media.is_none() && cfg!(not(windows));
+            }
+            if let Some(media) = integrations.media.as_mut() {
+                media.update(media_controls::now_playing(&view, position).as_ref());
+            }
+        }
+    }
+
     pub fn export_logs(self: Pin<&mut Self>) {
         let core = self.core();
         let qt = self.qt_thread();
@@ -966,6 +1047,27 @@ async fn run_session(core: Arc<Core>, qt: Qt, settings: Settings, join: JoinRequ
     core.spawn_session_task(task);
 }
 
+/// Starts the system media controls; their events become `Listen.command`
+/// calls on the Qt thread. `None` when the system has none to give (or, on
+/// Windows, while Qt has not shown the window yet).
+fn start_media(qt: Qt) -> Option<MediaControlsHandle> {
+    #[cfg(windows)]
+    let hwnd = Some(crate::win_hwnd::find()?);
+    #[cfg(not(windows))]
+    let hwnd = None;
+    let on_command = move |command: Command| {
+        let json = serde_json::to_string(&command).expect("a command serializes");
+        let _ = qt.queue(move |mut l| l.as_mut().command(&QString::from(&json)));
+    };
+    match MediaControlsHandle::start(hwnd, on_command) {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            tracing::debug!("system media controls are not available: {e}");
+            None
+        }
+    }
+}
+
 /// Mirrors the connection into the properties until the session fails or the
 /// task is aborted by `leave`.
 async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
@@ -1016,6 +1118,7 @@ async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
                         if first {
                             l.as_mut().set_phase(QString::from("session"));
                         }
+                        l.as_mut().refresh_integrations();
                     });
                     if queued.is_err() {
                         return;

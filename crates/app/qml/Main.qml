@@ -39,8 +39,15 @@ AppWindow {
     appName: "PluListenTogether"
     snackbar: messages
 
+    // Media keys and Discord follow the preferences.
+    function syncIntegrations() {
+        Listen.setIntegrations(prefs.media_keys ?? true, prefs.discord ?? true)
+    }
+    onPrefsChanged: syncIntegrations()
+
     Component.onCompleted: {
         Listen.startup()
+        syncIntegrations()
         // `--page now|search|library`, for screenshots.
         const flag = Qt.application.arguments.indexOf("--page")
         if (flag > 0 && flag + 1 < Qt.application.arguments.length)

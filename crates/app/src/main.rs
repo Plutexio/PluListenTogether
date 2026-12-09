@@ -2,10 +2,13 @@ mod config;
 mod demo;
 mod fonts;
 mod listen;
+mod media_controls;
 mod paths;
 mod prefs;
 mod theme;
 mod view;
+#[cfg(windows)]
+mod win_hwnd;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
