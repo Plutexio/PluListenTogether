@@ -7,6 +7,20 @@ AppWindow {
     id: window
 
     readonly property bool inSession: Listen.phase === "session"
+    readonly property var session: Listen.session.length > 0 ? JSON.parse(Listen.session) : null
+    property real volume: JSON.parse(Listen.settings).volume ?? 1
+
+    function setPage(index) {
+        page = index
+    }
+
+    function openDialog(name) {
+        if (name === "appearance")
+            appearanceDialog.open()
+        else if (name === "spotify" || name === "audio" || name === "diagnostics")
+            openRequested(name)
+    }
+
     readonly property var pageInfo: [
         { title: qsTr("Teraz gra"), key: "now" },
         { title: qsTr("Szukaj"), key: "search" }
@@ -15,7 +29,13 @@ AppWindow {
     appName: "PluListenTogether"
     snackbar: messages
 
-    Component.onCompleted: Listen.startup()
+    Component.onCompleted: {
+        Listen.startup()
+        // `--page now|search`, for screenshots.
+        const flag = Qt.application.arguments.indexOf("--page")
+        if (flag > 0 && flag + 1 < Qt.application.arguments.length)
+            page = Qt.application.arguments[flag + 1] === "search" ? 1 : 0
+    }
 
     Connections {
         target: Listen
@@ -34,9 +54,12 @@ AppWindow {
         height: parent.height
         window: window
         page: window.page
+        session: window.session
+        connectionText: Listen.connection
         preferredWidth: window.prefs.sidebar_width ?? Appearance.sizes.sidebarWidth
         onPageRequested: index => window.page = index
-        onAppearanceRequested: window.appearanceDialog.open()
+        onSettingsRequested: name => window.openDialog(name)
+        onLeaveRequested: Listen.leave()
         onWidthEdited: width => window.setPref("sidebar_width", width)
     }
 
@@ -82,11 +105,16 @@ AppWindow {
             anchors.topMargin: Appearance.sizes.topBarHeight
             visible: window.inSession
 
-            EmptyState {
+            NowPlayingPage {
                 anchors.fill: parent
                 visible: window.page === 0
-                symbol: "play_circle"
-                title: qsTr("Teraz gra")
+                session: window.session
+                volume: window.volume
+                onSearchRequested: window.page = 1
+                onVolumeEdited: v => {
+                    window.volume = v
+                    Listen.setVolume(v)
+                }
             }
             EmptyState {
                 anchors.fill: parent

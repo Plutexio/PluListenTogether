@@ -14,11 +14,30 @@ const ENTRIES: u64 = 120;
 
 const LONG_TITLE: &str = "Bardzo długi tytuł utworu, który nie mieści się w żadnym wierszu: wersja rozszerzona z koncertu na żywo, 2019 remaster (feat. wielu gości)";
 
+/// `#rrggbb` for a hue (0..360) at the given saturation and lightness.
+fn hsl_hex(hue: u32, saturation: f64, lightness: f64) -> String {
+    let c = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let h = (hue % 360) as f64 / 60.0;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = lightness - c / 2.0;
+    let byte = |v: f64| ((v + m) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+}
+
 /// A tiny gradient cover as an SVG data URL, so the demo needs no network.
 fn cover(hue: u32) -> String {
     format!(
-        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='hsl({hue},70%,60%)'/><stop offset='1' stop-color='hsl({},70%,35%)'/></linearGradient></defs><rect width='64' height='64' fill='url(#g)'/></svg>",
-        (hue + 60) % 360
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='{}'/><stop offset='1' stop-color='{}'/></linearGradient></defs><rect width='64' height='64' fill='url(#g)'/></svg>",
+        hsl_hex(hue, 0.7, 0.6),
+        hsl_hex(hue + 60, 0.7, 0.35)
     )
 }
 
@@ -155,6 +174,22 @@ mod tests {
             assert!(s.queue.iter().any(|e| e.track.source == source));
         }
         assert!(matches!(s.playback, Playback::Playing { entry: 1, .. }));
+    }
+
+    #[test]
+    fn covers_use_colours_qt_svg_understands() {
+        // Qt's SVG renderer has no hsl(): such a cover would draw black.
+        let covers: Vec<_> = demo_state()
+            .queue
+            .iter()
+            .filter_map(|e| e.track.artwork_url.clone())
+            .collect();
+        assert!(!covers.is_empty());
+        assert!(
+            covers
+                .iter()
+                .all(|c| !c.contains("hsl(") && c.contains("stop-color='#"))
+        );
     }
 
     #[test]

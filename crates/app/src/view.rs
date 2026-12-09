@@ -13,6 +13,7 @@ pub fn track_json(t: &Track) -> Value {
     let mut value = serde_json::to_value(t).expect("a track serializes");
     let object = value.as_object_mut().expect("a track is an object");
     object.insert("artists_text".into(), artists(t).into());
+    object.insert("artists_line".into(), t.artists.join(", ").into());
     object.insert("duration_text".into(), mmss(t.duration_ms).into());
     value
 }
@@ -58,6 +59,7 @@ pub fn session_json(state: &SessionState, me: MemberId) -> Value {
             let o = v.as_object_mut().expect("an entry is an object");
             o.insert("is_current".into(), (Some(e.id) == current).into());
             o.insert("artists_text".into(), artists(&e.track).into());
+            o.insert("artists_line".into(), e.track.artists.join(", ").into());
             o.insert("duration_text".into(), mmss(e.track.duration_ms).into());
             o.insert("prep_text".into(), prep_text(&e.prep).into());
             v
@@ -281,6 +283,9 @@ mod tests {
         let json = track_json(&track("x", 83_000));
         assert_eq!(json["duration_text"], "1:23");
         assert_eq!(json["artists_text"], "A, B - x title");
+        assert_eq!(json["artists_line"], "A, B");
+        let s = state(Playback::Idle);
+        assert_eq!(session_json(&s, 1)["queue"][0]["artists_line"], "A, B");
         // Still a valid protocol track, so it can go back in `add`.
         let back: Track = serde_json::from_value(json).unwrap();
         assert_eq!(back, track("x", 83_000));
