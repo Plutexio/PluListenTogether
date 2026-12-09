@@ -11,10 +11,12 @@
 //! offset to it with `Ping`/`Pong`. After every change to a session the server
 //! sends the full [`SessionState`] with a growing `version`, not deltas.
 
+mod artwork;
 mod msg;
 mod session;
 mod track;
 
+pub use artwork::*;
 pub use msg::*;
 pub use session::*;
 pub use track::*;

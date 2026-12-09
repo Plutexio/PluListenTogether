@@ -78,6 +78,9 @@ pub enum ErrorCode {
     SearchFailed,
     ResolveFailed,
     BadMessage,
+    SessionFull,
+    WeakPassword,
+    TooManyAttempts,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

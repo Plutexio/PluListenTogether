@@ -48,7 +48,7 @@ async fn create_then_join_share_state() {
     wait_status(&b, |s| *s == ConnStatus::Connected, 5).await;
 
     a.command(Command::Add {
-        tracks: vec![track(Source::Youtube, "yt", 120_000)],
+        tracks: vec![track(Source::Youtube, "ytytytytyty", 120_000)],
         next: false,
     })
     .await
@@ -103,7 +103,7 @@ async fn reconnects_and_keeps_state_through_proxy() {
     let a = Connection::start(proxy.ws_url(), create("room", "ala"), LocalClock::new());
     wait_status(&a, |s| *s == ConnStatus::Connected, 5).await;
     a.command(Command::Add {
-        tracks: vec![track(Source::Youtube, "yt", 120_000)],
+        tracks: vec![track(Source::Youtube, "ytytytytyty", 120_000)],
         next: false,
     })
     .await

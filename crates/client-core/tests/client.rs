@@ -76,8 +76,8 @@ async fn add_link_unknown_is_error() {
 async fn add_link_resolves_through_the_server() {
     let server = start_server().await;
     let server_tracks = vec![
-        track(Source::Youtube, "a", 1000),
-        track(Source::Youtube, "b", 1000),
+        track(Source::Youtube, "aaaaaaaaaaa", 1000),
+        track(Source::Youtube, "bbbbbbbbbbb", 1000),
     ];
     // The fake answers every resolve with its tracks.
     let _ = server.fake.clone().with_tracks(server_tracks);
@@ -115,7 +115,7 @@ async fn position_follows_server_clock() {
     assert_eq!(client.position_ms(), None);
     client
         .command(Command::Add {
-            tracks: vec![track(Source::Youtube, "yt", 120_000)],
+            tracks: vec![track(Source::Youtube, "ytytytytyty", 120_000)],
             next: false,
         })
         .await

@@ -16,7 +16,7 @@ async fn two_clients_share_state() {
     let (mut a, _) = Client::in_session(&s, "room", "ala", true).await;
     let (mut b, _) = Client::in_session(&s, "ROOM", "ola", false).await;
     a.command(Command::Add {
-        tracks: vec![track(Source::Spotify, "x", 60_000)],
+        tracks: vec![track(Source::Spotify, "4uLU6hMCjMI75M1A2tKUQC", 60_000)],
         next: false,
     })
     .await;
@@ -128,7 +128,7 @@ async fn sessions_are_isolated() {
     let (mut x, _) = Client::in_session(&s, "x", "ala", true).await;
     let (mut y, _) = Client::in_session(&s, "y", "ola", true).await;
     x.command(Command::Add {
-        tracks: vec![track(Source::Spotify, "a", 5000)],
+        tracks: vec![track(Source::Spotify, "4uLU6hMCjMI75M1A2tKUQC", 5000)],
         next: false,
     })
     .await;

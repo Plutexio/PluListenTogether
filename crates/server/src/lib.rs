@@ -7,6 +7,7 @@ pub mod config;
 pub mod media;
 pub mod registry;
 pub mod session;
+pub mod validate;
 pub mod ws;
 
 pub use app::{AppState, router};

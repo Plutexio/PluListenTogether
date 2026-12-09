@@ -39,7 +39,7 @@ pub struct JoinedSession {
 enum Msg {
     Join {
         nick: String,
-        reply: oneshot::Sender<JoinedSession>,
+        reply: oneshot::Sender<Result<JoinedSession, ErrorInfo>>,
     },
     Command {
         member: MemberId,
@@ -60,6 +60,8 @@ enum Msg {
         track: TrackRef,
         prep: Prep,
     },
+    #[cfg(test)]
+    Panic,
 }
 
 /// A way to talk to a session actor. `None` results mean the actor is gone
@@ -76,7 +78,7 @@ impl SessionHandle {
         rx.await.ok()
     }
 
-    pub async fn join(&self, nick: String) -> Option<JoinedSession> {
+    pub async fn join(&self, nick: String) -> Option<Result<JoinedSession, ErrorInfo>> {
         self.ask(|reply| Msg::Join { nick, reply }).await
     }
 
@@ -114,10 +116,21 @@ pub fn spawn_session(
         handle: handle.clone(),
     };
     tokio::spawn(async move {
+        // A guard, so the session is unregistered even if the actor panics.
+        let _unregister = OnDrop(Some(on_expire));
         actor.run(rx).await;
-        on_expire();
     });
     handle
+}
+
+struct OnDrop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
 }
 
 struct Actor {
@@ -175,14 +188,15 @@ impl Actor {
         let mut notices = Vec::new();
         match msg {
             Msg::Join { nick, reply } => {
-                let member_id = self.session.join(nick);
-                self.expires_at = None;
+                let result = self.session.join(nick).inspect(|_| {
+                    self.expires_at = None;
+                });
                 self.publish(Vec::new());
-                let _ = reply.send(JoinedSession {
+                let _ = reply.send(result.map(|member_id| JoinedSession {
                     member_id,
                     state: self.session.snapshot(),
                     events: self.events.subscribe(),
-                });
+                }));
                 return;
             }
             Msg::Command { member, cmd, reply } => {
@@ -220,6 +234,8 @@ impl Actor {
             Msg::Prep { track, prep } => {
                 notices.extend(self.session.set_prep(&track, prep, now));
             }
+            #[cfg(test)]
+            Msg::Panic => panic!("test panic"),
         }
         self.publish(notices);
     }
@@ -297,9 +313,18 @@ mod tests {
     use crate::media::MediaCache;
     use crate::media::cache::Pins;
     use crate::media::fake::FakeFetcher;
-    use crate::session::test_util::{sp, yt};
+    use crate::session::test_util;
     use plulistentogether_protocol::Playback;
+    use plulistentogether_protocol::Track;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Valid ids, since the server validates what clients add.
+    fn sp(id: &str, dur: u64) -> Track {
+        test_util::sp(&format!("{id:0<22}"), dur)
+    }
+    fn yt(id: &str, dur: u64) -> Track {
+        test_util::yt(&format!("{id:0<11}"), dur)
+    }
 
     struct Env {
         ctx: ActorContext,
@@ -359,7 +384,7 @@ mod tests {
     async fn join_gets_state_and_events() {
         let e = env(Duration::from_secs(60));
         let (h, _) = spawn(&e);
-        let mut j = h.join("ala".into()).await.unwrap();
+        let mut j = h.join("ala".into()).await.unwrap().unwrap();
         assert_eq!(j.state.members.len(), 1);
         h.command(
             j.member_id,
@@ -380,7 +405,7 @@ mod tests {
     async fn track_end_advances_without_commands() {
         let e = env(Duration::from_secs(60));
         let (h, _) = spawn(&e);
-        let mut j = h.join("ala".into()).await.unwrap();
+        let mut j = h.join("ala".into()).await.unwrap().unwrap();
         h.command(
             j.member_id,
             Command::Add {
@@ -406,7 +431,7 @@ mod tests {
         let e = env(Duration::from_secs(60));
         e.fake.download_delay(Duration::from_millis(500));
         let (h, _) = spawn(&e);
-        let mut j = h.join("ala".into()).await.unwrap();
+        let mut j = h.join("ala".into()).await.unwrap().unwrap();
         h.command(
             j.member_id,
             Command::Add {
@@ -435,7 +460,7 @@ mod tests {
     async fn empty_session_expires_after_ttl() {
         let e = env(Duration::from_secs(60));
         let (h, expired) = spawn(&e);
-        let j = h.join("ala".into()).await.unwrap();
+        let j = h.join("ala".into()).await.unwrap().unwrap();
         h.leave(j.member_id).await;
         tokio::time::sleep(Duration::from_secs(59)).await;
         assert!(!expired.load(Ordering::SeqCst));
@@ -449,10 +474,10 @@ mod tests {
     async fn rejoin_cancels_expiry() {
         let e = env(Duration::from_secs(60));
         let (h, expired) = spawn(&e);
-        let j = h.join("ala".into()).await.unwrap();
+        let j = h.join("ala".into()).await.unwrap().unwrap();
         h.leave(j.member_id).await;
         tokio::time::sleep(Duration::from_secs(50)).await;
-        let _j2 = h.join("ola".into()).await.unwrap();
+        let _j2 = h.join("ola".into()).await.unwrap().unwrap();
         tokio::time::sleep(Duration::from_secs(120)).await;
         assert!(!expired.load(Ordering::SeqCst));
         assert!(h.snapshot().await.is_some());
@@ -471,7 +496,7 @@ mod tests {
         // RF4: pins disappear with the session, so the file can be evicted.
         let e = env(Duration::from_secs(60));
         let (h, expired) = spawn(&e);
-        let j = h.join("ala".into()).await.unwrap();
+        let j = h.join("ala".into()).await.unwrap().unwrap();
         h.command(
             j.member_id,
             Command::Add {
@@ -498,7 +523,7 @@ mod tests {
     async fn remove_unpins() {
         let e = env(Duration::from_secs(60));
         let (h, _) = spawn(&e);
-        let j = h.join("ala".into()).await.unwrap();
+        let j = h.join("ala".into()).await.unwrap().unwrap();
         let add = |tracks| Command::Add {
             tracks,
             next: false,
@@ -519,5 +544,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!e.pins.is_pinned(&x));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn panicking_actor_still_unregisters() {
+        let e = env(Duration::from_secs(60));
+        let (h, expired) = spawn(&e);
+        h.tx.send(Msg::Panic).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(expired.load(Ordering::SeqCst));
     }
 }

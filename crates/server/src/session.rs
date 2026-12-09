@@ -8,6 +8,8 @@ use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 
+use crate::validate;
+
 use plulistentogether_protocol::{
     Command, EntryId, ErrorCode, ErrorInfo, Member, MemberId, MemberStatus, Notice, Playback, Prep,
     QueueEntry, RepeatMode, ServerTime, SessionState, Source, TrackRef,
@@ -21,6 +23,13 @@ pub const MAX_ADD: usize = 100;
 pub const MAX_QUEUE: usize = 1000;
 /// `Previous` restarts the current track when it is past this position.
 pub const RESTART_THRESHOLD_MS: u64 = 3000;
+/// The most members one session holds.
+pub const MAX_MEMBERS: usize = 20;
+
+/// A track length as a signed time span, saturating instead of wrapping.
+fn dur(ms: u64) -> i64 {
+    ms.min(i64::MAX as u64) as i64
+}
 
 /// What a command asks the caller to do besides updating the state.
 #[derive(Debug, Default, PartialEq)]
@@ -42,6 +51,9 @@ pub struct Session {
     next_entry: EntryId,
     next_member: MemberId,
     last_played: Option<EntryId>,
+    /// Tests of the state machine itself use tracks no client could send.
+    #[cfg(test)]
+    skip_validation: bool,
 }
 
 impl Session {
@@ -65,7 +77,27 @@ impl Session {
             next_entry: 1,
             next_member: 1,
             last_played: None,
+            #[cfg(test)]
+            skip_validation: false,
         }
+    }
+
+    /// Test helper: `Add` accepts any track, even ones validation refuses.
+    #[cfg(test)]
+    pub(crate) fn unvalidated(mut self) -> Session {
+        self.skip_validation = true;
+        self
+    }
+
+    fn validate_tracks(
+        &self,
+        tracks: &mut [plulistentogether_protocol::Track],
+    ) -> Result<(), ErrorInfo> {
+        #[cfg(test)]
+        if self.skip_validation {
+            return Ok(());
+        }
+        tracks.iter_mut().try_for_each(validate::check_track)
     }
 
     pub fn version(&self) -> u64 {
@@ -116,7 +148,13 @@ impl Session {
         }
     }
 
-    pub fn join(&mut self, nick: String) -> MemberId {
+    pub fn join(&mut self, nick: String) -> Result<MemberId, ErrorInfo> {
+        if self.members.len() >= MAX_MEMBERS {
+            return Err(ErrorInfo::new(
+                ErrorCode::SessionFull,
+                format!("the session is full ({MAX_MEMBERS} members)"),
+            ));
+        }
         let id = self.next_member;
         self.next_member += 1;
         self.members.push(Member {
@@ -126,7 +164,7 @@ impl Session {
         });
         self.dirty = true;
         self.commit();
-        id
+        Ok(id)
     }
 
     pub fn leave(&mut self, id: MemberId) {
@@ -138,8 +176,11 @@ impl Session {
         self.commit();
     }
 
-    pub fn set_status(&mut self, id: MemberId, status: MemberStatus) -> Vec<Notice> {
+    pub fn set_status(&mut self, id: MemberId, mut status: MemberStatus) -> Vec<Notice> {
         let mut notices = Vec::new();
+        if let MemberStatus::CannotPlay { reason, .. } = &mut status {
+            *reason = reason.chars().take(validate::MAX_REASON_CHARS).collect();
+        }
         let Some(member) = self.members.iter_mut().find(|m| m.id == id) else {
             return notices;
         };
@@ -184,7 +225,7 @@ impl Session {
         cmd: Command,
         now: ServerTime,
     ) -> Result<Outcome, ErrorInfo> {
-        let lead = now + START_LEAD_MS;
+        let lead = now.saturating_add(START_LEAD_MS);
         let mut out = Outcome::default();
         match cmd {
             Command::Add { mut tracks, next } => {
@@ -196,6 +237,7 @@ impl Session {
                         total,
                     });
                 }
+                self.validate_tracks(&mut tracks)?;
                 if tracks.is_empty() {
                     return Ok(out);
                 }
@@ -397,10 +439,10 @@ impl Session {
 
     /// Position of the playing entry at `now`, clamped to `[0, duration]`.
     fn position_at(&self, entry: EntryId, anchor: ServerTime, now: ServerTime) -> u64 {
-        let dur = self
+        let duration = self
             .index_of(entry)
             .map_or(0, |i| self.queue[i].track.duration_ms);
-        (now - anchor).clamp(0, dur as i64) as u64
+        now.saturating_sub(anchor).clamp(0, dur(duration)) as u64
     }
 
     /// Starts the entry at `idx` from `position` ms. Entries that failed to
@@ -417,7 +459,7 @@ impl Session {
                 Prep::Ready => {
                     let p = Playback::Playing {
                         entry: e.id,
-                        anchor: anchor_base - position as i64,
+                        anchor: anchor_base.saturating_sub(dur(position)),
                     };
                     self.last_played = Some(e.id);
                     return self.set_playback(p);
@@ -439,19 +481,25 @@ impl Session {
     /// entries are skipped silently: their `DownloadFailed` notice was
     /// already issued by [`Session::set_prep`], so none is repeated here.
     pub fn tick(&mut self, now: ServerTime) -> Vec<Notice> {
-        while let Playback::Playing { entry, anchor } = self.playback {
+        // Bounded, so no length or clock value can keep the actor spinning.
+        // When the budget runs out the deadline is still in the past and the
+        // actor wakes up again straight away.
+        for _ in 0..self.queue.len() + 2 {
+            let Playback::Playing { entry, anchor } = self.playback else {
+                break;
+            };
             let Some(idx) = self.index_of(entry) else {
                 self.set_playback(Playback::Idle);
                 break;
             };
-            let end = anchor + self.queue[idx].track.duration_ms as i64;
+            let duration = self.queue[idx].track.duration_ms;
+            let end = anchor.saturating_add(dur(duration));
             if now < end {
                 break;
             }
-            let dur = self.queue[idx].track.duration_ms;
             // A zero-length track would loop forever, so repeating needs
             // some length to make progress.
-            if self.repeat == RepeatMode::One && dur > 0 {
+            if self.repeat == RepeatMode::One && duration > 0 {
                 self.start(idx, 0, end);
                 continue;
             }
@@ -476,7 +524,7 @@ impl Session {
         match self.playback {
             Playback::Playing { entry, anchor } => {
                 let idx = self.index_of(entry)?;
-                Some(anchor + self.queue[idx].track.duration_ms as i64)
+                Some(anchor.saturating_add(dur(self.queue[idx].track.duration_ms)))
             }
             _ => None,
         }
@@ -484,7 +532,7 @@ impl Session {
 
     pub fn set_prep(&mut self, track: &TrackRef, prep: Prep, now: ServerTime) -> Vec<Notice> {
         let mut notices = Vec::new();
-        let lead = now + START_LEAD_MS;
+        let lead = now.saturating_add(START_LEAD_MS);
         let matching: Vec<usize> = (0..self.queue.len())
             .filter(|&i| &self.queue[i].track.track_ref() == track)
             .collect();
@@ -579,6 +627,14 @@ mod tests {
     use super::test_util::*;
     use super::*;
 
+    fn lenient(name: String) -> Session {
+        Session::new(name).unvalidated()
+    }
+
+    fn lenient_rng(name: String, rng: Box<dyn Rng + Send>) -> Session {
+        Session::with_rng(name, rng).unvalidated()
+    }
+
     fn add(s: &mut Session, who: MemberId, tracks: Vec<plulistentogether_protocol::Track>) {
         s.apply(
             who,
@@ -593,8 +649,8 @@ mod tests {
 
     #[test]
     fn add_appends_with_nick_and_prep() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let out = s
             .apply(
                 m,
@@ -621,8 +677,8 @@ mod tests {
 
     #[test]
     fn add_over_max_add_truncates_with_notice() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let tracks = (0..150).map(|i| sp(&i.to_string(), 1000)).collect();
         let out = s
             .apply(
@@ -646,8 +702,8 @@ mod tests {
 
     #[test]
     fn full_queue_drops_oldest_played_entries() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         for chunk in 0..10 {
             let tracks = (0..100)
                 .map(|i| sp(&format!("{chunk}-{i}"), 1000))
@@ -675,8 +731,8 @@ mod tests {
 
     #[test]
     fn add_beyond_max_queue_is_queue_full() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         for chunk in 0..10 {
             let tracks = (0..100)
                 .map(|i| sp(&format!("{chunk}-{i}"), 1000))
@@ -702,16 +758,16 @@ mod tests {
 
     #[test]
     fn remove_unknown_entry_is_error() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let err = s.apply(m, Command::Remove { entry: 99 }, 0).unwrap_err();
         assert_eq!(err.code, ErrorCode::UnknownEntry);
     }
 
     #[test]
     fn move_reorders_and_rejects_bad_index() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         add(&mut s, m, vec![yt("A", 1), yt("B", 1), yt("C", 1)]);
         let ids: Vec<_> = s.snapshot().queue.iter().map(|e| e.id).collect();
         s.apply(
@@ -749,8 +805,8 @@ mod tests {
 
     #[test]
     fn version_bumps_only_on_change() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         assert_eq!(s.version(), 1);
         add(&mut s, m, vec![yt("a", 1)]);
         assert_eq!(s.version(), 2);
@@ -760,9 +816,9 @@ mod tests {
 
     #[test]
     fn leave_removes_member() {
-        let mut s = Session::new("s".into());
-        let a = s.join("ala".into());
-        let b = s.join("ola".into());
+        let mut s = lenient("s".into());
+        let a = s.join("ala".into()).unwrap();
+        let b = s.join("ola".into()).unwrap();
         s.leave(a);
         assert_eq!(s.snapshot().members.len(), 1);
         assert!(!s.is_empty());
@@ -772,8 +828,8 @@ mod tests {
 
     #[test]
     fn set_status_cannot_play_notifies() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         add(&mut s, m, vec![yt("a", 1)]);
         let e = s.snapshot().queue[0].id;
         let n = s.set_status(
@@ -805,8 +861,8 @@ mod tests {
 
     #[test]
     fn add_when_idle_starts_with_lead() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -828,8 +884,8 @@ mod tests {
 
     #[test]
     fn pause_then_play_resumes_position() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -860,8 +916,8 @@ mod tests {
 
     #[test]
     fn seek_clamps_to_duration() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -892,8 +948,8 @@ mod tests {
 
     #[test]
     fn skip_from_stale_entry_is_ignored() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -926,8 +982,8 @@ mod tests {
 
     #[test]
     fn previous_restarts_after_threshold() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -959,8 +1015,8 @@ mod tests {
 
     #[test]
     fn tick_advances_gaplessly() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -994,7 +1050,7 @@ mod tests {
 
     fn seeded(name: &str) -> Session {
         use rand::SeedableRng;
-        Session::with_rng(name.into(), Box::new(rand::rngs::StdRng::seed_from_u64(7)))
+        lenient_rng(name.into(), Box::new(rand::rngs::StdRng::seed_from_u64(7)))
     }
 
     fn add_at(
@@ -1020,8 +1076,8 @@ mod tests {
 
     #[test]
     fn repeat_one_restarts_same_entry_gaplessly() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::One);
         add_at(&mut s, m, vec![sp("a", 1000), sp("b", 1000)], -250);
         let [a, _b] = ids(&s)[..] else { panic!() };
@@ -1039,8 +1095,8 @@ mod tests {
     fn repeat_one_skip_moves_on() {
         // RF1: repeat only acts on a natural end; Skip goes to the next entry
         // and Previous below the threshold to the previous one.
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::One);
         add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
         let [a, b] = ids(&s)[..] else { panic!() };
@@ -1052,8 +1108,8 @@ mod tests {
 
     #[test]
     fn repeat_queue_wraps_to_first() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::Queue);
         add_at(&mut s, m, vec![sp("a", 1000), sp("b", 1000)], -250);
         let [a, b] = ids(&s)[..] else { panic!() };
@@ -1073,8 +1129,8 @@ mod tests {
 
     #[test]
     fn repeat_queue_skip_on_last_wraps() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::Queue);
         add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
         let [a, b] = ids(&s)[..] else { panic!() };
@@ -1086,8 +1142,8 @@ mod tests {
     #[test]
     fn repeat_queue_all_failed_goes_idle() {
         // RF2: no endless loop when nothing in the queue can be played.
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::Queue);
         add_at(&mut s, m, vec![sp("a", 1000), yt("b", 1000)], -250);
         s.set_prep(
@@ -1100,8 +1156,8 @@ mod tests {
         s.tick(5000);
         assert_eq!(s.snapshot().playback, Playback::Idle);
         // An empty queue after a removal goes idle too.
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::Queue);
         add_at(&mut s, m, vec![sp("a", 1000)], -250);
         let a = ids(&s)[0];
@@ -1112,8 +1168,8 @@ mod tests {
 
     #[test]
     fn repeat_with_zero_length_tracks_does_not_spin() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         set_repeat(&mut s, m, RepeatMode::Queue);
         add_at(&mut s, m, vec![sp("a", 0)], -250);
         s.tick(5000);
@@ -1123,7 +1179,7 @@ mod tests {
     #[test]
     fn shuffle_keeps_current_and_history() {
         let mut s = seeded("s");
-        let m = s.join("ala".into());
+        let m = s.join("ala".into()).unwrap();
         let mut tracks = vec![sp("h1", 1000), sp("h2", 1000), sp("cur", 100000)];
         tracks.extend((1..=10).map(|i| sp(&format!("x{i}"), 100000)));
         add_at(&mut s, m, tracks, -250);
@@ -1144,7 +1200,7 @@ mod tests {
     fn shuffle_noop_cases() {
         // RF3: fewer than two entries after the current one changes nothing.
         let mut s = seeded("s");
-        let m = s.join("ala".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(&mut s, m, Command::Shuffle, 0);
         assert_eq!(s.version(), 1);
         add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
@@ -1156,7 +1212,7 @@ mod tests {
     #[test]
     fn shuffle_when_idle_shuffles_unplayed() {
         let mut s = seeded("s");
-        let m = s.join("ala".into());
+        let m = s.join("ala".into()).unwrap();
         let mut tracks = vec![sp("p", 1000)];
         tracks.extend((1..=10).map(|i| sp(&format!("x{i}"), 100000)));
         add_at(&mut s, m, tracks, -250);
@@ -1175,8 +1231,8 @@ mod tests {
 
     #[test]
     fn set_repeat_bumps_once() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let v = s.version();
         set_repeat(&mut s, m, RepeatMode::Queue);
         assert_eq!(s.version(), v + 1);
@@ -1187,8 +1243,8 @@ mod tests {
 
     #[test]
     fn skip_onto_preparing_waits_then_starts_when_ready() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1219,8 +1275,8 @@ mod tests {
 
     #[test]
     fn failed_while_waiting_moves_on_with_notice() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1255,8 +1311,8 @@ mod tests {
 
     #[test]
     fn tick_skips_failed_entries() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1284,16 +1340,16 @@ mod tests {
 
     #[test]
     fn play_on_empty_is_nothing_to_play() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let e = s.apply(m, Command::Play, 0).unwrap_err();
         assert_eq!(e.code, ErrorCode::NothingToPlay);
     }
 
     #[test]
     fn remove_current_acts_like_skip() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1319,8 +1375,8 @@ mod tests {
 
     #[test]
     fn cannot_play_does_not_skip() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1344,8 +1400,8 @@ mod tests {
 
     #[test]
     fn add_next_inserts_after_current() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         cmd(
             &mut s,
             m,
@@ -1375,12 +1431,143 @@ mod tests {
 
     #[test]
     fn unknown_play_now_and_seek_are_safe() {
-        let mut s = Session::new("s".into());
-        let m = s.join("ala".into());
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
         let e = s.apply(m, Command::PlayNow { entry: 42 }, 0).unwrap_err();
         assert_eq!(e.code, ErrorCode::UnknownEntry);
         cmd(&mut s, m, Command::Seek { position_ms: 5 }, 0);
         cmd(&mut s, m, Command::Skip { from: 42 }, 0);
         cmd(&mut s, m, Command::Previous { from: 42 }, 0);
+    }
+
+    const SP_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+
+    #[test]
+    fn add_rejects_invalid_track_and_keeps_queue() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into()).unwrap();
+        let v = s.version();
+        let err = s
+            .apply(
+                m,
+                Command::Add {
+                    tracks: vec![sp(SP_ID, 5000), sp(SP_ID, 0)],
+                    next: false,
+                },
+                0,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadMessage);
+        assert_eq!(s.version(), v);
+        assert!(s.queue().is_empty());
+        // A good one alone still works.
+        s.apply(
+            m,
+            Command::Add {
+                tracks: vec![sp(SP_ID, 5000)],
+                next: false,
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(s.queue().len(), 1);
+    }
+
+    #[test]
+    fn huge_duration_never_hangs() {
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
+        add(&mut s, m, vec![sp(SP_ID, u64::MAX)]);
+        s.apply(
+            m,
+            Command::SetRepeat {
+                mode: RepeatMode::One,
+            },
+            0,
+        )
+        .unwrap();
+        for now in [0, 1_000_000_000, i64::MAX / 2] {
+            s.tick(now);
+            let _ = s.next_deadline();
+        }
+        let entry = s.queue()[0].id;
+        for now in [0, 5_000, i64::MAX / 2] {
+            s.apply(m, Command::Pause, now).unwrap();
+            let _ = s.apply(m, Command::Play, now);
+            s.apply(m, Command::Previous { from: entry }, now).unwrap();
+            s.apply(
+                m,
+                Command::Seek {
+                    position_ms: u64::MAX,
+                },
+                now,
+            )
+            .unwrap();
+            s.apply(m, Command::Skip { from: entry }, now).unwrap();
+            s.tick(now);
+        }
+    }
+
+    #[test]
+    fn stale_tick_terminates() {
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
+        add(&mut s, m, vec![sp(SP_ID, 1000)]);
+        s.apply(
+            m,
+            Command::SetRepeat {
+                mode: RepeatMode::One,
+            },
+            0,
+        )
+        .unwrap();
+        let Playback::Playing { anchor, .. } = s.snapshot().playback else {
+            panic!("not playing");
+        };
+        let now = anchor + 3_600_000;
+        s.tick(now);
+        let mut calls = 0;
+        while s.next_deadline().is_some_and(|d| d <= now) {
+            s.tick(now);
+            calls += 1;
+            assert!(calls <= 10_000, "tick does not converge");
+        }
+    }
+
+    #[test]
+    fn member_limit() {
+        let mut s = Session::new("s".into());
+        let ids: Vec<MemberId> = (0..MAX_MEMBERS)
+            .map(|i| s.join(format!("m{i}")).unwrap())
+            .collect();
+        let v = s.version();
+        let err = s.join("late".into()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SessionFull);
+        assert_eq!(s.version(), v);
+        s.leave(ids[3]);
+        s.join("late".into()).unwrap();
+    }
+
+    #[test]
+    fn cannot_play_reason_is_capped() {
+        let mut s = lenient("s".into());
+        let m = s.join("ala".into()).unwrap();
+        add(&mut s, m, vec![sp(SP_ID, 5000)]);
+        let entry = s.queue()[0].id;
+        let notices = s.set_status(
+            m,
+            MemberStatus::CannotPlay {
+                entry,
+                reason: "x".repeat(5000),
+            },
+        );
+        let Some(Notice::CannotPlay { reason, .. }) = notices.first() else {
+            panic!("{notices:?}");
+        };
+        assert_eq!(reason.chars().count(), 200);
+        let MemberStatus::CannotPlay { reason, .. } = &s.snapshot().members[0].status else {
+            panic!("status");
+        };
+        assert_eq!(reason.chars().count(), 200);
     }
 }

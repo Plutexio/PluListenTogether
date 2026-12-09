@@ -176,7 +176,7 @@ async fn client(url: String, create: bool, nick: &str, fail: Option<&str>) -> Cl
 
 async fn add_yt(a: &Connection) {
     a.command(Command::Add {
-        tracks: vec![track(Source::Youtube, "yt", 120_000)],
+        tracks: vec![track(Source::Youtube, "ytytytytyty", 120_000)],
         next: false,
     })
     .await
@@ -204,7 +204,7 @@ async fn late_join_starts_mid_track() {
     until("B to open", || !b.factory.opens().is_empty()).await;
     let elapsed = added.elapsed().as_millis() as u64;
     let (id, start) = b.factory.opens()[0].clone();
-    assert_eq!(id, "yt");
+    assert_eq!(id, "ytytytytyty");
     // The position when B opened: time since the add, minus the server's
     // start lead (250 ms), plus the open margin (400 ms). B's own join time
     // varies (slow CI machines), so the upper bound follows the clock.
@@ -352,8 +352,8 @@ async fn next_track_is_preloaded_and_promoted_without_reopening() {
     a.conn
         .command(Command::Add {
             tracks: vec![
-                track(Source::Youtube, "first", 3_000),
-                track(Source::Youtube, "second", 120_000),
+                track(Source::Youtube, "first000000", 3_000),
+                track(Source::Youtube, "second00000", 120_000),
             ],
             next: false,
         })
@@ -365,7 +365,7 @@ async fn next_track_is_preloaded_and_promoted_without_reopening() {
         b.sink.count(|c| matches!(c, Call::Next { .. })) == 1
     })
     .await;
-    assert_eq!(b.factory.opens()[1].0, "second");
+    assert_eq!(b.factory.opens()[1].0, "second00000");
     assert_eq!(b.factory.opens()[1].1, 0);
     // After the first track ends the server moves on; we must not reopen.
     until("server moved on", || {
@@ -392,8 +392,8 @@ async fn removed_next_is_cleared_from_the_mixer() {
     a.conn
         .command(Command::Add {
             tracks: vec![
-                track(Source::Youtube, "first", 20_000),
-                track(Source::Youtube, "second", 120_000),
+                track(Source::Youtube, "first000000", 20_000),
+                track(Source::Youtube, "second00000", 120_000),
             ],
             next: false,
         })
@@ -467,12 +467,12 @@ async fn prefetches_next_three_ready_files() {
     a.conn
         .command(Command::Add {
             tracks: vec![
-                track(Source::Youtube, "cur", 300_000),
-                track(Source::Youtube, "yt1", 300_000),
+                track(Source::Youtube, "cur00000000", 300_000),
+                track(Source::Youtube, "yt100000000", 300_000),
                 track(Source::Spotify, "4uLU6hMCjMI75M1A2tKUQC", 300_000),
-                track(Source::Youtube, "yt2", 300_000),
-                track(Source::Youtube, "yt3", 300_000),
-                track(Source::Youtube, "yt4", 300_000),
+                track(Source::Youtube, "yt200000000", 300_000),
+                track(Source::Youtube, "yt300000000", 300_000),
+                track(Source::Youtube, "yt400000000", 300_000),
             ],
             next: false,
         })
@@ -491,5 +491,5 @@ async fn prefetches_next_three_ready_files() {
     sleep(Duration::from_millis(1200)).await;
     let mut got = b.factory.prefetches();
     got.sort();
-    assert_eq!(got, ["yt1", "yt2", "yt3"]);
+    assert_eq!(got, ["yt100000000", "yt200000000", "yt300000000"]);
 }

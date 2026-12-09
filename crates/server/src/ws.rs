@@ -155,7 +155,7 @@ async fn enter(joinable: Result<Joinable, ErrorInfo>, nick: &str, conn: &mut Con
         } = handle
             .join(nick)
             .await
-            .ok_or_else(|| ErrorInfo::new(ErrorCode::NoSuchSession, "the session has expired"))?;
+            .ok_or_else(|| ErrorInfo::new(ErrorCode::NoSuchSession, "the session has expired"))??;
         Ok::<_, ErrorInfo>((handle, member_id, media_token, state, events))
     }
     .await;

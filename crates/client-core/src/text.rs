@@ -47,6 +47,9 @@ pub fn error_text(e: &ErrorInfo) -> String {
         UnsupportedSource => "Nieobsługiwany link.".into(),
         SearchFailed => "Wyszukiwanie nie powiodło się.".into(),
         ResolveFailed => "Nie udało się odczytać linku.".into(),
+        SessionFull => "Sesja jest pełna (maks. 20 osób).".into(),
+        WeakPassword => "Hasło sesji musi mieć co najmniej 8 znaków.".into(),
+        TooManyAttempts => "Za dużo nieudanych prób — spróbuj ponownie za kilka minut.".into(),
         // Client-side failures reuse this code (see `connection::local_error`).
         BadMessage if matches!(e.message.as_str(), "not connected" | "timeout") => {
             "Brak połączenia z serwerem.".into()
@@ -73,7 +76,7 @@ pub fn mmss(ms: u64) -> String {
 mod tests {
     use super::*;
 
-    const ALL: [ErrorCode; 16] = [
+    const ALL: [ErrorCode; 19] = [
         ErrorCode::ProtocolMismatch,
         ErrorCode::BadServerKey,
         ErrorCode::SessionExists,
@@ -90,6 +93,9 @@ mod tests {
         ErrorCode::SearchFailed,
         ErrorCode::ResolveFailed,
         ErrorCode::BadMessage,
+        ErrorCode::SessionFull,
+        ErrorCode::WeakPassword,
+        ErrorCode::TooManyAttempts,
     ];
 
     #[test]
