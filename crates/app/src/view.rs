@@ -169,6 +169,7 @@ mod tests {
             version: 3,
             queue: vec![entry(10, Prep::Ready), entry(11, Prep::Ready)],
             playback,
+            repeat: Default::default(),
             members: vec![
                 Member {
                     id: 1,

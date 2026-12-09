@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{EntryId, MemberId, MemberStatus, ServerTime, SessionState, Source, Track};
+use crate::{EntryId, MemberId, MemberStatus, RepeatMode, ServerTime, SessionState, Source, Track};
 
 /// A change to the session requested by a member.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,11 @@ pub enum Command {
     Previous {
         from: EntryId,
     },
+    SetRepeat {
+        mode: RepeatMode,
+    },
+    /// Shuffles the entries after the current one once (not a mode).
+    Shuffle,
 }
 
 /// Something worth telling the users. The text is formatted by the client.
@@ -191,6 +196,34 @@ mod tests {
     }
 
     #[test]
+    fn set_repeat_json_shape() {
+        let c = Command::SetRepeat {
+            mode: RepeatMode::Queue,
+        };
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            json!({"type":"set_repeat","mode":"queue"})
+        );
+    }
+
+    #[test]
+    fn shuffle_json_shape() {
+        assert_eq!(
+            serde_json::to_value(Command::Shuffle).unwrap(),
+            json!({"type":"shuffle"})
+        );
+    }
+
+    #[test]
+    fn state_without_repeat_defaults_off() {
+        let st: SessionState = serde_json::from_value(
+            json!({"name":"s","version":1,"queue":[],"playback":{"state":"idle"},"members":[]}),
+        )
+        .unwrap();
+        assert_eq!(st.repeat, RepeatMode::Off);
+    }
+
+    #[test]
     fn playback_json_shape() {
         assert_eq!(
             serde_json::to_value(Playback::Playing {
@@ -229,6 +262,7 @@ mod tests {
                 entry: 1,
                 position_ms: 0,
             },
+            repeat: RepeatMode::One,
             members: vec![Member {
                 id: 1,
                 nick: "ala".into(),
@@ -244,7 +278,7 @@ mod tests {
     fn every_server_msg_round_trips() {
         let err = ErrorInfo::new(ErrorCode::BadMessage, "no");
         let msgs = vec![
-            ServerMsg::Welcome { protocol: 1 },
+            ServerMsg::Welcome { protocol: 2 },
             ServerMsg::Joined {
                 member_id: 1,
                 media_token: "tok".into(),

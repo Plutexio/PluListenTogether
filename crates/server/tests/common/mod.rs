@@ -76,7 +76,10 @@ impl Client {
         create: bool,
     ) -> (Client, ServerMsg) {
         let mut c = Client::connect(server).await;
-        c.send(&ClientMsg::Hello { protocol: 1 }).await;
+        c.send(&ClientMsg::Hello {
+            protocol: plulistentogether_protocol::PROTOCOL_VERSION,
+        })
+        .await;
         c.recv_until(|m| matches!(m, ServerMsg::Welcome { .. }))
             .await;
         let msg = if create {

@@ -389,6 +389,7 @@ mod tests {
             version: 1,
             queue,
             playback,
+            repeat: Default::default(),
             members: Vec::<Member>::new(),
         }
     }

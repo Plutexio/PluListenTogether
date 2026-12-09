@@ -102,6 +102,7 @@ pub fn demo_state() -> SessionState {
             entry: 1,
             anchor: 0,
         },
+        repeat: Default::default(),
         members: vec![
             Member {
                 id: ME,

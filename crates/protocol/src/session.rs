@@ -58,11 +58,23 @@ pub struct Member {
     pub status: MemberStatus,
 }
 
+/// What happens when a track ends and nothing follows it (or it should loop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    Queue,
+    One,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     pub name: String,
     pub version: u64,
     pub queue: Vec<QueueEntry>,
     pub playback: Playback,
+    #[serde(default)]
+    pub repeat: RepeatMode,
     pub members: Vec<Member>,
 }

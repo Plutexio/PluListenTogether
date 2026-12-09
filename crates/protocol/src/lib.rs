@@ -20,7 +20,7 @@ pub use session::*;
 pub use track::*;
 
 /// Bumped with every incompatible change to the messages.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Milliseconds on the server's monotonic clock since the process started.
 pub type ServerTime = i64;

@@ -223,7 +223,10 @@ async fn join_errors_keep_the_connection() {
     assert!(
         matches!(c.recv().await.unwrap(), ServerMsg::Error { error } if error.code == ErrorCode::BadMessage)
     );
-    c.send(&ClientMsg::Hello { protocol: 1 }).await;
+    c.send(&ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+    })
+    .await;
     c.recv().await.unwrap();
     c.send(&ClientMsg::Command {
         request_id: 1,
@@ -258,7 +261,10 @@ async fn join_errors_keep_the_connection() {
 async fn invalid_nick_does_not_create_the_session() {
     let s = start(FakeFetcher::new()).await;
     let mut c = Client::connect(&s).await;
-    c.send(&ClientMsg::Hello { protocol: 1 }).await;
+    c.send(&ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+    })
+    .await;
     c.recv().await.unwrap();
     let create = |nick: &str| ClientMsg::CreateSession {
         server_key: KEY.into(),

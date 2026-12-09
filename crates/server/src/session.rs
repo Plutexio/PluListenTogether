@@ -6,7 +6,7 @@
 
 use plulistentogether_protocol::{
     Command, EntryId, ErrorCode, ErrorInfo, Member, MemberId, MemberStatus, Notice, Playback, Prep,
-    QueueEntry, ServerTime, SessionState, Source, TrackRef,
+    QueueEntry, RepeatMode, ServerTime, SessionState, Source, TrackRef,
 };
 
 /// How far ahead of `now` a freshly started track is scheduled, so every
@@ -63,6 +63,7 @@ impl Session {
             version: self.version,
             queue: self.queue.clone(),
             playback: self.playback.clone(),
+            repeat: RepeatMode::Off,
             members: self.members.clone(),
         }
     }
@@ -309,6 +310,9 @@ impl Session {
                 {
                     self.start(idx + 1, 0, lead);
                 }
+            }
+            Command::SetRepeat { .. } | Command::Shuffle => {
+                return Err(ErrorInfo::new(ErrorCode::BadMessage, "not yet"));
             }
             Command::Previous { from } => {
                 if self.current() == Some(from)
