@@ -17,7 +17,7 @@ Item {
     property string connectionText
 
     signal pageRequested(int index)
-    /// "spotify", "audio", "appearance" or "diagnostics"
+    /// "spotify", "audio", "appearance", "app" or "diagnostics"
     signal settingsRequested(string name)
     signal leaveRequested()
     signal widthEdited(real width)
@@ -229,6 +229,7 @@ Item {
                             { text: qsTr("Konto Spotify"), symbol: "music_note", name: "spotify" },
                             { text: qsTr("Dźwięk"), symbol: "volume_up", name: "audio" },
                             { text: qsTr("Wygląd"), symbol: "palette", name: "appearance" },
+                            { text: qsTr("Aplikacja"), symbol: "settings", name: "app" },
                             { text: qsTr("Diagnostyka"), symbol: "monitor_heart", name: "diagnostics" }
                         ]
 

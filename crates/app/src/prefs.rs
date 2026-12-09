@@ -22,6 +22,14 @@ pub struct Prefs {
     pub sidebar_width: f64,
     /// The page shown last (0 now playing, 1 search, 2 library), restored on start.
     pub page: u8,
+    /// Closing the window in a session hides it to the tray instead.
+    pub close_to_tray: bool,
+    /// A desktop notification when the track changes while the window is away.
+    pub notify_track: bool,
+    /// Show "listening together" in Discord (when the build has an app ID).
+    pub discord: bool,
+    /// Media keys and the desktop's player widget control the session.
+    pub media_keys: bool,
 }
 
 impl Default for Prefs {
@@ -34,6 +42,10 @@ impl Default for Prefs {
             no_shapes: false,
             sidebar_width: 232.0,
             page: 0,
+            close_to_tray: true,
+            notify_track: true,
+            discord: true,
+            media_keys: true,
         }
     }
 }
@@ -67,5 +79,16 @@ mod more_tests {
         let back: Prefs = toml::from_str(&text).unwrap();
         assert_eq!(back.page, 1);
         assert_eq!(back.theme, "nord");
+    }
+
+    #[test]
+    fn integration_prefs_default_on_and_survive_old_files() {
+        let old: Prefs = toml::from_str("theme = \"nord\"\n").unwrap();
+        assert!(old.close_to_tray && old.notify_track && old.discord && old.media_keys);
+        let off: Prefs = toml::from_str("close_to_tray = false\nmedia_keys = false\n").unwrap();
+        assert!(!off.close_to_tray && !off.media_keys);
+        assert!(off.notify_track && off.discord);
+        let back: Prefs = toml::from_str(&toml::to_string_pretty(&off).unwrap()).unwrap();
+        assert!(!back.close_to_tray);
     }
 }

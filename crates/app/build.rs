@@ -87,6 +87,7 @@ fn main() {
         });
     }
     println!("cargo::rerun-if-changed=qml");
+    println!("cargo::rerun-if-changed=../../packaging/plulistentogether.svg");
 
     // JavaScript libraries are imported by relative path, so they sit beside
     // the QML files in the module's resource folder.
@@ -97,9 +98,17 @@ fn main() {
         .qrc_resources(
             QResources::new()
                 .resource(QResource::new().files(scripts))
-                .resource(shaders()),
+                .resource(shaders())
+                .resource(
+                    QResource::new().prefix("/icons").file(
+                        qt_build_utils::QResourceFile::new("../../packaging/plulistentogether.svg")
+                            .alias("plulistentogether.svg"),
+                    ),
+                ),
         )
         .qt_module("Quick")
+        .qt_module("Widgets")
+        .cpp_file("src/app_shim.cpp")
         .files(["src/config.rs", "src/listen.rs"])
         .build();
 }

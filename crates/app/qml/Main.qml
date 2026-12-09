@@ -28,6 +28,8 @@ AppWindow {
             audioDialog.open()
         else if (name === "diagnostics")
             diagnosticsDialog.open()
+        else if (name === "app")
+            appDialog.open()
     }
 
     readonly property var pageInfo: [
@@ -94,6 +96,33 @@ AppWindow {
     DiagnosticsDialog {
         id: diagnosticsDialog
     }
+    AppDialog {
+        id: appDialog
+        prefs: window.prefs
+        onPreferenceEdited: (key, value) => window.setPref(key, value)
+    }
+
+    TrayIcon {
+        id: trayIcon
+        window: window
+        session: window.session
+        notifyTrack: window.prefs.notify_track ?? true
+    }
+
+    // Closing the window in a session hides it to the tray, music on. On the
+    // connect page there is nothing to keep running, so the app ends.
+    // Quitting from the tray menu (Qt.quit) does not go through here.
+    onClosing: close => {
+        if (inSession && (prefs.close_to_tray ?? true)) {
+            close.accepted = false
+            window.hide()
+            if (!trayHintShown) {
+                trayHintShown = true
+                trayIcon.announce(qsTr("PluListenTogether działa w zasobniku"))
+            }
+        }
+    }
+    property bool trayHintShown: false
 
     // The content sheet.
     Rectangle {

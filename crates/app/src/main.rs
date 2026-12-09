@@ -10,31 +10,35 @@ mod view;
 #[cfg(windows)]
 mod win_hwnd;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+use std::ffi::{CString, c_char, c_int};
 
-fn main() {
+unsafe extern "C" {
+    /// See `app_shim.cpp`: runs the Qt application until it quits.
+    fn plt_run_app(argc: c_int, argv: *mut *mut c_char, after_exec: extern "C" fn()) -> c_int;
+}
+
+extern "C" fn after_exec() {
+    // Quiet the sound and close the connection before anything else is torn
+    // down; the process then exits at once.
+    listen::shutdown();
+}
+
+fn main() -> std::process::ExitCode {
     // Keep the guard: it flushes the log file on exit.
     let _log_guard = paths::log_dir().ok().and_then(|dir| {
         plulistentogether_client_core::logging::init(&dir)
             .map_err(|e| eprintln!("logging is off: {e:#}"))
             .ok()
     });
-    let mut app = QGuiApplication::new();
-    if let Some(app) = app.as_mut() {
-        app.set_application_name(&QString::from("PluListenTogether"));
-    }
-    // The installed `.desktop` file, so Wayland compositors show its icon.
-    QGuiApplication::set_desktop_file_name(&QString::from("plulistentogether"));
-
-    let mut engine = QQmlApplicationEngine::new();
-    if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/PluListenTogether/qml/Main.qml"));
-    }
-
-    if let Some(app) = app.as_mut() {
-        app.exec();
-    }
-    // Quiet the sound and close the connection before anything else is torn
-    // down; the process then exits at once.
-    listen::shutdown();
+    // Qt wants a `char**` that lives as long as the application.
+    let args: Vec<CString> = std::env::args_os()
+        .map(|arg| CString::new(arg.to_string_lossy().into_owned()).unwrap_or_default())
+        .collect();
+    let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr().cast_mut()).collect();
+    argv.push(std::ptr::null_mut());
+    // SAFETY: `argv` holds `args.len()` valid NUL-terminated strings followed
+    // by a null, and both outlive the call.
+    let code = unsafe { plt_run_app(args.len() as c_int, argv.as_mut_ptr(), after_exec) };
+    // Returning (not `exit`) lets the log guard flush.
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

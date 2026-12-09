@@ -27,50 +27,6 @@ StyledDialog {
     onAboutToShow: themes = JSON.parse(Config.themes(dark))
     onDarkChanged: if (opened) themes = JSON.parse(Config.themes(dark))
 
-    component SettingRow: RippleButton {
-        id: setting
-
-        property string label
-        property string note
-        property bool value
-
-        width: parent.width
-        height: 56
-        buttonRadius: Appearance.rounding.small
-        colBackgroundHover: Appearance.colors.layer3Hover
-        colRipple: Appearance.colors.layer3Active
-        bounce: false
-
-        contentItem: Item {
-            Column {
-                anchors.left: parent.left
-                anchors.leftMargin: 4
-                anchors.right: toggle.left
-                anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
-
-                StyledText {
-                    text: setting.label
-                }
-                StyledText {
-                    width: parent.width
-                    text: setting.note
-                    color: Appearance.colors.onSurfaceVariant
-                    font.pixelSize: Appearance.fontSize.smaller
-                    elide: Text.ElideRight
-                }
-            }
-            StyledSwitch {
-                id: toggle
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                checked: setting.value
-                onClicked: setting.clicked()
-            }
-        }
-    }
-
     // A theme as a little window: its ground, a sheet, its three accents.
     component Swatch: RippleButton {
         id: swatch
