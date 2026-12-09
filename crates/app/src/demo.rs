@@ -36,9 +36,11 @@ fn hsl_hex(hue: u32, saturation: f64, lightness: f64) -> String {
 fn cover(hue: u32) -> String {
     format!(
         "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='{}'/><stop offset='1' stop-color='{}'/></linearGradient></defs><rect width='64' height='64' fill='url(#g)'/></svg>",
-        hsl_hex(hue, 0.7, 0.6),
-        hsl_hex(hue + 60, 0.7, 0.35)
+        hsl_hex(hue % 360, 0.7, 0.6),
+        hsl_hex((hue + 60) % 360, 0.7, 0.35)
     )
+    // `#` would start the URL's fragment and cut the SVG short.
+    .replace('#', "%23")
 }
 
 fn source_for(i: u64) -> Source {
@@ -188,7 +190,7 @@ mod tests {
         assert!(
             covers
                 .iter()
-                .all(|c| !c.contains("hsl(") && c.contains("stop-color='#"))
+                .all(|c| !c.contains("hsl(") && c.contains("stop-color='%23") && !c.contains('#'))
         );
     }
 
