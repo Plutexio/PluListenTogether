@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PluListenTogether
+GenericName=Listen Together
+Comment=Listen to music together, in sync
+Exec=@BINDIR@/plulistentogether
+Icon=plulistentogether
+Terminal=false
+Categories=AudioVideo;Audio;Player;Qt;
+Keywords=music;together;sync;spotify;youtube;soundcloud;
+StartupNotify=true
+StartupWMClass=plulistentogether
