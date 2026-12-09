@@ -54,14 +54,14 @@ pub mod qobject {
 }
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QString, QUrl};
 
 use crate::prefs::Prefs;
 use crate::theme;
@@ -75,6 +75,14 @@ type Watched = Arc<Mutex<Vec<(PathBuf, Option<SystemTime>)>>>;
 pub struct ConfigRust {
     watched: Watched,
     watcher_started: bool,
+}
+
+/// The `file://` URL QML loads a local path from. Built by hand it breaks on
+/// Windows (`file://C:\…` reads `C:` as a host) and on a space, `%` or a
+/// non-ASCII letter in the user's folder name.
+fn file_url(path: &Path) -> QString {
+    let url = QUrl::from_local_file(&QString::from(&*path.to_string_lossy()));
+    QString::from(&*String::from_utf8_lossy(url.to_encoded().as_slice()))
 }
 
 fn modified(path: &PathBuf) -> Option<SystemTime> {
@@ -130,7 +138,7 @@ impl qobject::Config {
             .into_iter()
             .map(|dir| dir.join(&name))
             .find(|path| path.is_file())
-            .map(|path| QString::from(&format!("file://{}", path.display())))
+            .map(|path| file_url(&path))
             .unwrap_or_default()
     }
 
@@ -140,7 +148,7 @@ impl qobject::Config {
             Ok(dir)
         });
         match result {
-            Ok(dir) => QString::from(&format!("file://{}", dir.display())),
+            Ok(dir) => file_url(&dir),
             Err(e) => {
                 self.report(Err(e));
                 QString::default()
@@ -186,5 +194,19 @@ impl qobject::Config {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_url_escapes_the_path() {
+        let url = file_url(Path::new("/home/Jan Kowalski/fonts/Ała 100%.ttf"));
+        assert_eq!(
+            url.to_string(),
+            "file:///home/Jan%20Kowalski/fonts/A%C5%82a%20100%25.ttf"
+        );
     }
 }
