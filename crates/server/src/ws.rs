@@ -17,6 +17,7 @@ use crate::app::AppState;
 use crate::media::ytdlp::source_of_url;
 use crate::registry::Joinable;
 use crate::session::MAX_ADD;
+use crate::validate;
 
 pub const SEARCH_LIMIT: usize = 10;
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -381,7 +382,10 @@ async fn on_message(
                     })
                     .await
                     {
-                        Ok(Ok(tracks)) => ServerMsg::SearchResults { request_id, tracks },
+                        Ok(Ok(tracks)) => ServerMsg::SearchResults {
+                            request_id,
+                            tracks: validate::addable(tracks),
+                        },
                         Ok(Err(e)) => {
                             failed(request_id, ErrorCode::SearchFailed, &format!("{e:#}"))
                         }
@@ -417,7 +421,7 @@ async fn on_message(
                     {
                         Ok(Ok(r)) => ServerMsg::Resolved {
                             request_id,
-                            tracks: r.tracks,
+                            tracks: validate::addable(r.tracks),
                             truncated: r.truncated,
                         },
                         Ok(Err(e)) => {

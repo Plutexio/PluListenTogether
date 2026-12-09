@@ -98,12 +98,12 @@ async fn search_youtube_goes_through_server() {
     let _ = server
         .fake
         .clone()
-        .with_tracks(vec![track(Source::Youtube, "found", 5000)]);
+        .with_tracks(vec![track(Source::Youtube, "foundfound1", 5000)]);
     let dir = tempfile::tempdir().unwrap();
     let client = start(&server, dir.path()).await;
     let found = client.search(Source::Youtube, "lofi").await.unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].id, "found");
+    assert_eq!(found[0].id, "foundfound1");
     client.close();
 }
 

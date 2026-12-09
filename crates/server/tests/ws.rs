@@ -73,7 +73,7 @@ async fn dropped_socket_removes_member() {
 #[tokio::test]
 async fn search_and_resolve() {
     let tracks: Vec<_> = (0..3)
-        .map(|i| track(Source::Youtube, &format!("t{i}"), 1000))
+        .map(|i| track(Source::Youtube, &format!("searchres{i:02}"), 200_000))
         .collect();
     let s = start(FakeFetcher::new().with_tracks(tracks)).await;
     let (mut a, _) = Client::in_session(&s, "room", "ala", true).await;

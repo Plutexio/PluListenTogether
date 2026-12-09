@@ -98,6 +98,14 @@ pub fn check_track(t: &mut Track) -> Result<(), ErrorInfo> {
     Ok(())
 }
 
+/// The tracks of a search or link that `Add` would accept, cleaned the same
+/// way, so nobody is offered a result the server then refuses (live streams
+/// and over-long videos come back from YouTube searches).
+pub fn addable(mut tracks: Vec<Track>) -> Vec<Track> {
+    tracks.retain_mut(|t| check_track(t).is_ok());
+    tracks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +226,17 @@ mod tests {
             }
         }
         assert!(n >= 9, "{n}");
+    }
+
+    #[test]
+    fn addable_drops_what_add_refuses() {
+        let ok = t(Source::Youtube, "dQw4w9WgXcQ", 200_000);
+        let long = t(Source::Youtube, "rFZHOHl-L8A", 28_800_000);
+        let mut cover = t(Source::Youtube, "WWjDHX-s-vc", 200_000);
+        cover.artwork_url = Some("https://evil.com/x.png".into());
+        let got = addable(vec![ok.clone(), long, cover]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], ok);
+        assert_eq!(got[1].artwork_url, None);
     }
 }
