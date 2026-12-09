@@ -44,12 +44,21 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// The address a client is rate limited by: the configured proxy header when
-/// it holds an IP, else the peer of the socket, else `0.0.0.0`.
+/// it holds an IP, else the peer of the socket, else `0.0.0.0`. IPv6 addresses
+/// count by their /64 network, since one subscriber usually holds a whole /64
+/// and could otherwise take a fresh address for every attempt.
 pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, header: Option<&str>) -> IpAddr {
-    header
+    let ip = header
         .and_then(|name| headers.get(name)?.to_str().ok()?.trim().parse().ok())
         .or(peer.map(|p| p.ip()))
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6((u128::from(v6) & !((1u128 << 64) - 1)).into()),
+        },
+        v4 => v4,
+    }
 }
 
 async fn ws_upgrade(
@@ -146,6 +155,26 @@ mod tests {
         assert_eq!(
             ip(&HeaderMap::new(), None, Some("cf-connecting-ip")),
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+    }
+
+    #[test]
+    fn ipv6_counts_by_its_64_network() {
+        let of = |s: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("cf-connecting-ip", s.parse().unwrap());
+            client_ip(&h, None, Some("cf-connecting-ip"))
+        };
+        assert_eq!(of("2001:db8:1:2::1"), of("2001:db8:1:2:ffff::9"));
+        assert_ne!(of("2001:db8:1:2::1"), of("2001:db8:1:3::1"));
+        assert_eq!(
+            of("2001:db8:1:2::1"),
+            "2001:db8:1:2::".parse::<IpAddr>().unwrap()
+        );
+        // IPv4-mapped addresses are plain IPv4.
+        assert_eq!(
+            of("::ffff:203.0.113.9"),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
         );
     }
 }

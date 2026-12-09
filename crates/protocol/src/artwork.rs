@@ -14,11 +14,16 @@ pub fn trusted_artwork(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() || host.contains('@') || host.contains(':') {
+    let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    // Only plain host names: `?`, `#`, `\`, `@` or `:` would let the real host
+    // differ from what the suffix check sees (`https://evil.com?.ytimg.com`).
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+    {
         return false;
     }
-    let host = host.to_ascii_lowercase();
     host == "i.ytimg.com" || TRUSTED_SUFFIXES.iter().any(|s| host.ends_with(s))
 }
 
@@ -48,6 +53,11 @@ mod tests {
             "https://i.ytimg.com.evil.com/x",
             "https://user@i.ytimg.com/x",
             "https://i.ytimg.com:8443/x",
+            "https://evil.com?.ytimg.com",
+            "https://evil.com?x=.ytimg.com/a.jpg",
+            "https://evil.com#.ytimg.com",
+            "https://evil.com\\.ytimg.com/x",
+            "https://evil.com%2f.ytimg.com/x",
             "file://host/share/x.png",
             "data:image/png;base64,AAAA",
             "",

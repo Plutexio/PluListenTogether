@@ -27,9 +27,10 @@ const SC_RESERVED: [&str; 11] = [
     "toptracks",
 ];
 
+// A leading `-` is allowed: real YouTube ids have one (`-UfI1X-MSig`), and an
+// id never reaches yt-dlp on its own, only inside a fixed URL after `--`.
 fn slug(s: &str) -> bool {
     (1..=100).contains(&s.len())
-        && !s.starts_with('-')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -39,7 +40,6 @@ pub fn check_id(source: Source, id: &str) -> bool {
     match source {
         Source::Youtube => {
             id.len() == 11
-                && !id.starts_with('-')
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -120,6 +120,7 @@ mod tests {
         use Source::*;
         for (s, id) in [
             (Youtube, "dQw4w9WgXcQ"),
+            (Youtube, "-UfI1X-MSig"),
             (Soundcloud, "artist-name/track_name-2"),
             (Soundcloud, "artist/track/s-AbC123xyz"),
             (Spotify, "4uLU6hMCjMI75M1A2tKUQC"),
@@ -128,7 +129,6 @@ mod tests {
         }
         for (s, id) in [
             (Youtube, "dQw4w9WgXc"),
-            (Youtube, "-Qw4w9WgXcQ"),
             (Youtube, "dQw4w9WgXc/"),
             (Soundcloud, "artist"),
             (Soundcloud, "artist/sets/x"),
@@ -140,7 +140,6 @@ mod tests {
             (Soundcloud, "../x"),
             (Soundcloud, "a/b/c"),
             (Soundcloud, "a/b/s-"),
-            (Soundcloud, "-a/b"),
             (Spotify, "4uLU6hMCjMI75M1A2tKUQ"),
             (Spotify, "4uLU6hMCjMI75M1A2tKUQ!"),
             (Youtube, ""),
