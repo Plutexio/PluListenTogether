@@ -170,6 +170,15 @@ fn print_queue(state: &SessionState) {
     say(format!("Members: {}", members.join(", ")));
 }
 
+/// The session password: `PLT_PASSWORD`, else asked for on the terminal
+/// without echo.
+pub fn session_password() -> anyhow::Result<String> {
+    match std::env::var("PLT_PASSWORD") {
+        Ok(p) if !p.is_empty() => Ok(p),
+        _ => Ok(rpassword::prompt_password("Hasło sesji: ")?),
+    }
+}
+
 pub async fn session(
     server: Option<String>,
     key: Option<String>,

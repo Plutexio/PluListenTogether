@@ -173,6 +173,71 @@ async fn fetch_is_cached() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+/// Serves `response` (raw bytes after the request) to every connection.
+async fn raw_server(response: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let response = response.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(&response).await;
+                // Keep the connection open: a client that waited for the
+                // announced body would hang here.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+        }
+    });
+    format!("ws://{addr}/ws")
+}
+
+#[tokio::test]
+async fn oversized_body_is_refused() {
+    // Announced as too big: refused on the headers alone (the body never
+    // comes).
+    let url = raw_server(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n".to_vec()).await;
+    let fetcher = MediaFetcher::new(&url).unwrap().with_max_bytes(1000);
+    let err = tokio::time::timeout(Duration::from_secs(5), fetcher.fetch("tok", &fixture_ref()))
+        .await
+        .expect("must not wait for the body")
+        .unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+
+    // No content-length at all: cut off once more than the limit arrived.
+    let mut response = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_vec();
+    response.extend(vec![0u8; 5000]);
+    let url = raw_server(response).await;
+    let fetcher = MediaFetcher::new(&url).unwrap().with_max_bytes(1000);
+    let err = tokio::time::timeout(Duration::from_secs(5), fetcher.fetch("tok", &fixture_ref()))
+        .await
+        .expect("must stop at the limit")
+        .unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+
+    // And a file within the limit still works.
+    let mut ok = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+        FIXTURE.len()
+    )
+    .into_bytes();
+    ok.extend_from_slice(FIXTURE);
+    let url = raw_server(ok).await;
+    let fetcher = MediaFetcher::new(&url).unwrap();
+    assert_eq!(
+        &fetcher.fetch("tok", &fixture_ref()).await.unwrap()[..],
+        FIXTURE
+    );
+}
+
+#[test]
+fn the_default_limit_is_generous_but_finite() {
+    use plulistentogether_client_core::audio::file::MAX_MEDIA_BYTES;
+    assert_eq!(MAX_MEDIA_BYTES, 400 * 1024 * 1024);
+}
+
 #[tokio::test]
 async fn garbage_is_an_error() {
     let junk: Vec<u8> = (0..1024u32)

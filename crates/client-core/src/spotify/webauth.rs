@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::connection::install_crypto_provider;
+use crate::private_fs;
 
 /// The PluListenTogether app in the owner's Spotify developer dashboard.
 /// Not a secret. In development mode only users added under its User
@@ -68,18 +69,11 @@ impl WebAuth {
 
     fn store(&self, refresh_token: &str) -> anyhow::Result<()> {
         let dir = self.file.parent().context("no directory for the token")?;
-        std::fs::create_dir_all(dir)?;
-        let tmp = self.file.with_extension("json.tmp");
+        private_fs::create_private_dir(dir)?;
         let text = serde_json::to_string(&Stored {
             refresh_token: refresh_token.to_owned(),
         })?;
-        std::fs::write(&tmp, text)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&tmp, &self.file)?;
+        private_fs::write_private(&self.file, text.as_bytes())?;
         Ok(())
     }
 

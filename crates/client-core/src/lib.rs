@@ -7,6 +7,7 @@ pub mod connection;
 pub mod engine;
 pub mod logging;
 pub mod paths;
+pub mod private_fs;
 pub mod settings;
 pub mod sources;
 pub mod spotify;

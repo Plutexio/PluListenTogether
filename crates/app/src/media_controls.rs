@@ -242,12 +242,12 @@ mod tests {
             .iter()
             .position(|e| e["id"] == demo::CURRENT)
             .unwrap();
-        view["queue"][entry]["track"]["artwork_url"] = "https://x.test/c.jpg".into();
+        view["queue"][entry]["track"]["artwork_url"] = "https://i.scdn.co/image/c".into();
         let got = now_playing(&view, Some(12_000)).unwrap();
         assert_eq!(got.entry, demo::CURRENT);
         assert_eq!(got.position_ms, 12_000);
         assert!(got.playing);
-        assert_eq!(got.cover.as_deref(), Some("https://x.test/c.jpg"));
+        assert_eq!(got.cover.as_deref(), Some("https://i.scdn.co/image/c"));
         assert!(!got.title.is_empty() && !got.artists.is_empty());
         assert!(got.duration_ms > 0);
 

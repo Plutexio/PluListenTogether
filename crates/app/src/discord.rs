@@ -284,13 +284,13 @@ mod tests {
             e.track.title = "Tytuł".into();
             e.track.artists = vec!["Ala".into(), "Ola".into()];
             e.track.duration_ms = 200_000;
-            e.track.artwork_url = Some("https://x.test/c.jpg".into());
+            e.track.artwork_url = Some("https://i.scdn.co/image/c".into());
         });
         let spec = activity_for(&view, demo::ME, Some(50_000), NOW).unwrap();
         assert_eq!(spec.details, "Tytuł");
         // The demo's other members are bob and cez; "ala" is me.
         assert_eq!(spec.state, "Ala, Ola · z bob, cez");
-        assert_eq!(spec.large_image, "https://x.test/c.jpg");
+        assert_eq!(spec.large_image, "https://i.scdn.co/image/c");
         assert_eq!(spec.large_text, "PluListenTogether");
         assert_eq!(spec.start_ms, NOW - 50_000);
         assert_eq!(spec.end_ms, NOW - 50_000 + 200_000);

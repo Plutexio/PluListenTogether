@@ -64,6 +64,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, 440)
             text: root.message
+            // Messages can carry text from other people (track titles, nicks).
+            textFormat: TextEdit.PlainText
             readOnly: true
             selectByMouse: true
             wrapMode: TextEdit.Wrap

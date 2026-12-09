@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::private_fs;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -46,14 +48,13 @@ impl Settings {
         }
     }
 
-    /// Atomic: writes a temporary file next to `path` and renames it.
+    /// Atomic and private (it holds the server key): the file is `0600` and
+    /// its directory `0700`.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            private_fs::create_private_dir(parent)?;
         }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
+        private_fs::write_private(path, toml::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 
@@ -89,6 +90,18 @@ mod tests {
         s.latency_offsets_ms.insert("Speakers".into(), -40);
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cfg").join("settings.toml");
+        Settings::default().save(&path).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 
     #[test]

@@ -18,11 +18,16 @@ fn build_filter(spec: Option<&str>) -> EnvFilter {
         .unwrap_or_else(|| EnvFilter::new("info"));
     // The Discord crate warns, through `log`, every time it cannot find
     // Discord's socket; the app retries quietly, so that is not news.
-    filter.add_directive(
-        "discord_rich_presence=off"
-            .parse()
-            .expect("a valid directive"),
-    )
+    // The OAuth crate traces the authorization codes and tokens it handles,
+    // so it never goes beyond `info`, whatever PLT_LOG says. Added last, so
+    // that it wins over the user's own directives for these targets.
+    filter
+        .add_directive(
+            "discord_rich_presence=off"
+                .parse()
+                .expect("a valid directive"),
+        )
+        .add_directive("librespot_oauth=info".parse().expect("a valid directive"))
 }
 
 /// Keep the returned guard alive for as long as logging should work.
@@ -96,6 +101,31 @@ mod tests {
         let out = export(dir.path(), dest.path()).unwrap();
         let text = std::fs::read_to_string(out).unwrap();
         assert!(text.find("FIRST").unwrap() < text.find("SECOND").unwrap());
+    }
+
+    #[test]
+    fn oauth_trace_is_capped() {
+        for spec in [
+            "trace",
+            "librespot_oauth=trace",
+            "debug,librespot_oauth=debug",
+        ] {
+            let filter = build_filter(Some(spec)).to_string();
+            assert!(filter.contains("librespot_oauth=info"), "{spec}: {filter}");
+            assert!(
+                !filter.contains("librespot_oauth=trace"),
+                "{spec}: {filter}"
+            );
+            assert!(
+                !filter.contains("librespot_oauth=debug"),
+                "{spec}: {filter}"
+            );
+        }
+        assert!(
+            build_filter(None)
+                .to_string()
+                .contains("librespot_oauth=info")
+        );
     }
 
     #[test]

@@ -29,12 +29,16 @@ const RING_SECONDS: usize = 2;
 /// `decode_from` returns once this much is decoded (or the file ended).
 const PREBUFFER_MS: u64 = 200;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// The largest file taken from the server. The server downloads at most
+/// 200 MB of source audio, so this only guards against a hostile server.
+pub const MAX_MEDIA_BYTES: u64 = 400 * 1024 * 1024;
 
 /// Downloads files from the server's `/media` endpoint and keeps the last few
 /// in memory, so a seek does not download the file again.
 pub struct MediaFetcher {
     base: String,
     client: reqwest::Client,
+    max_bytes: u64,
     cache: Mutex<VecDeque<(TrackRef, Arc<[u8]>)>>,
 }
 
@@ -71,8 +75,15 @@ impl MediaFetcher {
         Ok(MediaFetcher {
             base: http_base(server_ws_url)?,
             client,
+            max_bytes: MAX_MEDIA_BYTES,
             cache: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// Lowers the size limit (for tests).
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> MediaFetcher {
+        self.max_bytes = max_bytes;
+        self
     }
 
     pub async fn fetch(&self, token: &str, track: &TrackRef) -> anyhow::Result<Arc<[u8]>> {
@@ -85,7 +96,7 @@ impl MediaFetcher {
                 return Ok(bytes);
             }
         }
-        let response = self
+        let mut response = self
             .client
             .get(format!("{}/media", self.base))
             .query(&[("source", source_name(track.source)), ("id", &track.id)])
@@ -97,7 +108,27 @@ impl MediaFetcher {
         if !status.is_success() {
             bail!("the server answered {status}");
         }
-        let bytes: Arc<[u8]> = response.bytes().await?.to_vec().into();
+        // Refuse by the announced size, and by what actually arrives (the
+        // header may be missing or lie).
+        let too_big = || anyhow!("the file is larger than {} MB", self.max_bytes >> 20);
+        if response
+            .content_length()
+            .is_some_and(|n| n > self.max_bytes)
+        {
+            return Err(too_big());
+        }
+        let mut body = Vec::with_capacity(
+            response
+                .content_length()
+                .map_or(0, |n| n.min(self.max_bytes) as usize),
+        );
+        while let Some(chunk) = response.chunk().await.context("downloading the file")? {
+            if (body.len() + chunk.len()) as u64 > self.max_bytes {
+                return Err(too_big());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let bytes: Arc<[u8]> = body.into();
         let mut cache = self.cache.lock().unwrap();
         cache.push_back((track.clone(), bytes.clone()));
         while cache.len() > CACHE_FILES {

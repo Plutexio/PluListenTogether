@@ -4,18 +4,35 @@
 use plulistentogether_client_core::audio::MixerStats;
 use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::text::{artists, mmss};
-use plulistentogether_protocol::{MemberId, MemberStatus, Playback, Prep, SessionState, Track};
+use plulistentogether_protocol::{
+    MemberId, MemberStatus, Playback, Prep, SessionState, Track, trusted_artwork,
+};
 use serde_json::{Value, json};
+
+use crate::demo;
 
 /// A track as the search results and the queue show it. Carries the
 /// protocol's own fields too, so QML can send it back in an `add` command.
 pub fn track_json(t: &Track) -> Value {
     let mut value = serde_json::to_value(t).expect("a track serializes");
+    drop_untrusted_artwork(&mut value);
     let object = value.as_object_mut().expect("a track is an object");
     object.insert("artists_text".into(), artists(t).into());
     object.insert("artists_line".into(), t.artists.join(", ").into());
     object.insert("duration_text".into(), mmss(t.duration_ms).into());
     value
+}
+
+/// Cover URLs come from other people's clients (and the server); only those
+/// of the sources' own CDNs reach QML, which would fetch anything. (The demo's
+/// local covers are allowed too.)
+fn drop_untrusted_artwork(track: &mut Value) {
+    let Some(url) = track.get("artwork_url").and_then(Value::as_str) else {
+        return;
+    };
+    if !trusted_artwork(url) && !demo::is_demo_cover(url) {
+        track["artwork_url"] = Value::Null;
+    }
 }
 
 /// The text under a queue entry while its file is not ready.
@@ -57,6 +74,9 @@ pub fn session_json(state: &SessionState, me: MemberId) -> Value {
         .enumerate()
         .map(|(i, e)| {
             let mut v = serde_json::to_value(e).expect("an entry serializes");
+            if let Some(track) = v.get_mut("track") {
+                drop_untrusted_artwork(track);
+            }
             let o = v.as_object_mut().expect("an entry is an object");
             o.insert("index".into(), i.into());
             o.insert("is_current".into(), (Some(e.id) == current).into());
@@ -345,6 +365,33 @@ mod tests {
             "nie może odtworzyć: region"
         );
         assert_eq!(json["members"][2]["status"]["state"], "cannot_play");
+    }
+
+    #[test]
+    fn untrusted_artwork_is_dropped() {
+        let with = |url: &str| Track {
+            artwork_url: Some(url.into()),
+            ..track("x", 1000)
+        };
+        assert!(track_json(&with("https://evil.com/x.png"))["artwork_url"].is_null());
+        assert!(track_json(&with("file://host/x.png"))["artwork_url"].is_null());
+        assert!(track_json(&with("data:image/png;base64,AAAA"))["artwork_url"].is_null());
+        assert_eq!(
+            track_json(&with("https://i.scdn.co/image/x"))["artwork_url"],
+            "https://i.scdn.co/image/x"
+        );
+        assert!(track_json(&track("x", 1000))["artwork_url"].is_null());
+        // The queue goes through the same filter.
+        let mut s = state(Playback::Idle);
+        s.queue[0].track.artwork_url = Some("https://evil.com/x.png".into());
+        s.queue[1].track.artwork_url = Some("https://i.ytimg.com/vi/x/a.jpg".into());
+        let json = session_json(&s, 1);
+        assert!(json["queue"][0]["track"]["artwork_url"].is_null());
+        assert_eq!(
+            json["queue"][1]["track"]["artwork_url"],
+            "https://i.ytimg.com/vi/x/a.jpg"
+        );
+        assert!(json["upcoming"][0]["track"]["artwork_url"].is_null());
     }
 
     #[test]

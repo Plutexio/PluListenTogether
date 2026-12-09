@@ -47,6 +47,17 @@ fn cover(hue: u32) -> String {
     .replace('#', "%23")
 }
 
+/// Whether `url` is one of the demo's own covers (see [`cover`]). A real
+/// session never gets these through: they are the only non-network covers
+/// that pass the filter in `view`.
+pub fn is_demo_cover(url: &str) -> bool {
+    static COVERS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    COVERS
+        .get_or_init(|| (0..360).map(cover).collect())
+        .contains(url)
+}
+
 fn source_for(i: u64) -> Source {
     match i % 3 {
         0 => Source::Spotify,

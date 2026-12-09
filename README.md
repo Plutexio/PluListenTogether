@@ -133,12 +133,18 @@ plt-cli devices                     # list the audio outputs
 plt-cli tone [--device NAME]        # 2 s of 440 Hz, to check the sound
 plt-cli spotify login               # two browser pages (playback, then search); saved, needed once
 plt-cli spotify whoami              # show the saved account (also: logout)
-plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room pw
-plt-cli --nick bob join room pw     # server, key and nick are remembered
+plt-cli --server wss://listen.<your-domain>/ws --nick ala --key KEY create room
+plt-cli --nick bob join room        # server, key and nick are remembered
 ```
 
-`--server`, `--key` and `--nick` are saved to `settings.toml`; only whoever
-creates a session needs the key. Inside a session type commands, one per line:
+The session password is never a command-line argument (it would show up in the
+process list and the shell history): `plt-cli` asks for it, or reads it from
+the `PLT_PASSWORD` environment variable. A new session's password needs at
+least 8 characters.
+
+`--server`, `--key` and `--nick` are saved to `settings.toml` (readable by you
+only), so giving `--key` once is enough; only whoever creates a session needs
+the key. Inside a session type commands, one per line:
 
 | Command | What it does |
 |---|---|

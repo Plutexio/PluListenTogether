@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use super::webauth::WebAuth;
 use crate::connection::install_crypto_provider;
+use crate::private_fs;
 
 pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
 pub const SCOPES: &[&str] = &[
@@ -75,8 +76,22 @@ impl SpotifyAccount {
 
     /// Credentials cache only: no volume, no audio files.
     fn cache(&self) -> anyhow::Result<Cache> {
+        // The directory is private before librespot puts anything in it.
+        private_fs::create_private_dir(&self.inner.dir)
+            .context("cannot create the Spotify directory")?;
         Cache::new(Some(self.inner.dir.as_path()), None, None, None)
             .map_err(|e| anyhow!("cannot open the Spotify cache: {e}"))
+    }
+
+    /// librespot writes `credentials.json` with default permissions; make it
+    /// owner only (the directory is already, this covers copies and moves).
+    fn secure_credentials(&self) {
+        let file = self.inner.dir.join("credentials.json");
+        if file.exists()
+            && let Err(e) = private_fs::ensure_private_file(&file)
+        {
+            tracing::warn!("cannot restrict the Spotify credentials file: {e}");
+        }
     }
 
     pub fn has_saved_login(&self) -> bool {
@@ -138,6 +153,7 @@ impl SpotifyAccount {
             .await
             .map_err(|e| anyhow!("cannot connect to Spotify: {e}"))?;
         *self.inner.username.lock().unwrap() = Some(session.username());
+        self.secure_credentials();
         Ok(session)
     }
 
@@ -245,6 +261,29 @@ mod tests {
             err.to_string().contains("not logged in to Spotify"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn empty_credentials_file_is_no_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let sp = dir.path().join("spotify");
+        std::fs::create_dir_all(&sp).unwrap();
+        crate::private_fs::ensure_private_file(&sp.join("credentials.json")).unwrap();
+        let acc = SpotifyAccount::new(sp);
+        assert!(!acc.has_saved_login());
+        assert_eq!(acc.username(), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spotify_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sp = dir.path().join("spotify");
+        let acc = SpotifyAccount::new(sp.clone());
+        let _ = acc.has_saved_login();
+        let mode = std::fs::metadata(&sp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[tokio::test]

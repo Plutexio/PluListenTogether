@@ -22,10 +22,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a session and enter it.
-    Create { name: String, password: String },
-    /// Join an existing session.
-    Join { name: String, password: String },
+    /// Create a session and enter it. The password is read from PLT_PASSWORD,
+    /// or asked for (never taken from the command line, where it would show
+    /// up in the process list and the shell history).
+    Create { name: String },
+    /// Join an existing session (password as for `create`).
+    Join { name: String },
     /// List the audio output devices.
     Devices,
     /// Log in to, out of, or check the Spotify account (outside a session).
@@ -64,11 +66,26 @@ async fn main() -> anyhow::Result<()> {
         }
         Cmd::Devices => repl::devices(),
         Cmd::Tone { device } => repl::tone(device).await,
-        Cmd::Create { name, password } => {
+        Cmd::Create { name } => {
+            let password = repl::session_password()?;
             repl::session(args.server, args.key, args.nick, true, name, password).await
         }
-        Cmd::Join { name, password } => {
+        Cmd::Join { name } => {
+            let password = repl::session_password()?;
             repl::session(args.server, args.key, args.nick, false, name, password).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_not_positional() {
+        assert!(Args::try_parse_from(["plt-cli", "join", "s", "pw"]).is_err());
+        assert!(Args::try_parse_from(["plt-cli", "create", "s", "pw"]).is_err());
+        assert!(Args::try_parse_from(["plt-cli", "join", "s"]).is_ok());
+        assert!(Args::try_parse_from(["plt-cli", "create", "s"]).is_ok());
     }
 }

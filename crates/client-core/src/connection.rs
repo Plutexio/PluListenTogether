@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::USER_AGENT;
 use crate::clock::{ClockSync, LocalClock};
@@ -25,6 +26,8 @@ const BACKOFF_S: [u64; 5] = [1, 2, 4, 8, 15];
 const FAST_PINGS: u32 = 10;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest message or frame accepted from the server.
+const MAX_SERVER_MESSAGE_BYTES: usize = 16 << 20;
 /// No message at all (pongs arrive every 5 s at worst) for this long means the
 /// connection is dead even though the OS has not noticed.
 const SILENCE_LIMIT: Duration = Duration::from_secs(15);
@@ -387,11 +390,18 @@ async fn connect_inner(
     request
         .headers_mut()
         .insert("User-Agent", HeaderValue::from_static(USER_AGENT));
-    let (mut ws, _) =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, tokio_tungstenite::connect_async(request))
-            .await
-            .map_err(|_| retry("connect timeout".into()))?
-            .map_err(|e| retry(e.to_string()))?;
+    // Whatever the server sends is held in memory: cap it. A session state
+    // is a few hundred KB at the very most.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_SERVER_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_SERVER_MESSAGE_BYTES));
+    let (mut ws, _) = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(request, Some(config), false),
+    )
+    .await
+    .map_err(|_| retry("connect timeout".into()))?
+    .map_err(|e| retry(e.to_string()))?;
 
     // Handshake: Hello -> Welcome, then create/join -> Joined.
     let handshake = async {
