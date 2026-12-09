@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use plulistentogether_protocol::{ErrorCode, ErrorInfo};
+use plulistentogether_protocol::{ErrorCode, ErrorInfo, TrackRef};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Instant, timeout};
 
-use crate::actor::{ActorContext, SessionHandle, spawn_session};
+use crate::actor::{ActorContext, QueueTracks, SessionHandle, spawn_session};
 use crate::limits::Limits;
 
 const MAX_NAME_CHARS: usize = 64;
@@ -36,6 +36,7 @@ struct Entry {
     handle: SessionHandle,
     password_hash: String,
     media_token: String,
+    queue_tracks: QueueTracks,
 }
 
 pub struct Joinable {
@@ -147,9 +148,11 @@ impl Registry {
         }
         let weak: Weak<Registry> = Arc::downgrade(self);
         let expire_key = key.clone();
+        let queue_tracks = QueueTracks::default();
         let handle = spawn_session(
             name.trim().to_owned(),
             self.ctx.clone(),
+            queue_tracks.clone(),
             Box::new(move || {
                 if let Some(registry) = weak.upgrade() {
                     registry.sessions.lock().unwrap().remove(&expire_key);
@@ -163,6 +166,7 @@ impl Registry {
                 handle: handle.clone(),
                 password_hash,
                 media_token: media_token.clone(),
+                queue_tracks,
             },
         );
         Ok(Joinable {
@@ -217,6 +221,15 @@ impl Registry {
         Ok(Joinable {
             handle,
             media_token,
+        })
+    }
+
+    /// Whether the token belongs to a live session and `track` is in that
+    /// session's queue: one session's token never opens another's files.
+    pub fn token_allows(&self, token: &str, track: &TrackRef) -> bool {
+        self.sessions.lock().unwrap().values().any(|e| {
+            bool::from(e.media_token.as_bytes().ct_eq(token.as_bytes()))
+                && e.queue_tracks.lock().unwrap().contains(track)
         })
     }
 
@@ -372,6 +385,52 @@ mod tests {
         // An expired session looks like any unknown one.
         let e = join(&r, "s", PW).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::BadPassword);
+    }
+
+    #[tokio::test]
+    async fn token_allows_only_own_queue() {
+        use plulistentogether_protocol::{Command, Source, Track};
+        let (r, _d) = registry(Duration::from_secs(60));
+        let track = |id: &str| Track {
+            source: Source::Youtube,
+            id: id.into(),
+            title: "t".into(),
+            artists: vec![],
+            duration_ms: 5000,
+            artwork_url: None,
+        };
+        let r_ref = |id: &str| track(id).track_ref();
+        let a = create(&r, "key", "a", PW).await.unwrap();
+        let b = create(&r, "key", "b", PW).await.unwrap();
+        let (ja, jb) = (
+            a.handle.join("ala".into()).await.unwrap().unwrap(),
+            b.handle.join("bob".into()).await.unwrap().unwrap(),
+        );
+        let add = |t: Track| Command::Add {
+            tracks: vec![t],
+            next: false,
+        };
+        a.handle
+            .command(ja.member_id, add(track("yt1yt1yt1yt")))
+            .await
+            .unwrap()
+            .unwrap();
+        b.handle
+            .command(jb.member_id, add(track("yt2yt2yt2yt")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(r.token_allows(&a.media_token, &r_ref("yt1yt1yt1yt")));
+        assert!(!r.token_allows(&a.media_token, &r_ref("yt2yt2yt2yt")));
+        assert!(r.token_allows(&b.media_token, &r_ref("yt2yt2yt2yt")));
+        assert!(!r.token_allows("nope", &r_ref("yt1yt1yt1yt")));
+        let entry = a.handle.snapshot().await.unwrap().queue[0].id;
+        a.handle
+            .command(ja.member_id, Command::Remove { entry })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!r.token_allows(&a.media_token, &r_ref("yt1yt1yt1yt")));
     }
 
     #[tokio::test(start_paused = true)]

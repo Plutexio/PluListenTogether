@@ -18,7 +18,7 @@ const FIXTURE: &[u8] = include_bytes!("fixtures/sine440_3s.m4a");
 fn fixture_ref() -> TrackRef {
     TrackRef {
         source: Source::Youtube,
-        id: "fixture".into(),
+        id: "fixtureaaaa".into(),
     }
 }
 
@@ -45,6 +45,13 @@ async fn server_with_fixture() -> (TestServer, String, Connection) {
     )
     .await
     .unwrap()
+    .unwrap();
+    // The server only serves files of tracks in the session's queue.
+    conn.command(plulistentogether_protocol::Command::Add {
+        tracks: vec![common::track(Source::Youtube, &t.id, 3000)],
+        next: false,
+    })
+    .await
     .unwrap();
     let token = conn.media_token().unwrap();
     (server, token, conn)
@@ -145,7 +152,7 @@ async fn fetch_is_cached() {
                 let mut buf = vec![0u8; 4096];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-                if head.starts_with("get /media?source=youtube&id=fixture ") {
+                if head.starts_with("get /media?source=youtube&id=fixtureaaaa ") {
                     assert!(head.contains("authorization: bearer tok"), "{head}");
                     assert!(head.contains("user-agent: plulistentogether/"), "{head}");
                     seen.fetch_add(1, Ordering::SeqCst);

@@ -19,6 +19,7 @@ use crate::clock::ServerClock;
 use crate::limits::Limits;
 use crate::media::{Fetcher, MediaCache};
 use crate::registry::Registry;
+use crate::validate;
 use crate::ws;
 
 #[derive(Clone)]
@@ -92,15 +93,21 @@ async fn media(
     headers: HeaderMap,
     req: Request,
 ) -> Response {
-    match bearer(&headers) {
-        Some(token) if state.registry.token_valid(token) => {}
+    let token = match bearer(&headers) {
+        Some(token) if state.registry.token_valid(token) => token,
         _ => return StatusCode::UNAUTHORIZED.into_response(),
-    }
+    };
     let track = TrackRef {
         source: q.source,
         id: q.id,
     };
-    if track.source == Source::Spotify || !state.cache.contains(&track) {
+    // Only well-formed ids of downloadable sources that are in the queue of
+    // the session the token belongs to.
+    if track.source == Source::Spotify
+        || !validate::check_id(track.source, &track.id)
+        || !state.registry.token_allows(token, &track)
+        || !state.cache.contains(&track)
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     state.cache.touch(&track);

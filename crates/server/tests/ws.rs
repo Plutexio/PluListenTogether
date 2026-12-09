@@ -141,18 +141,26 @@ async fn sessions_are_isolated() {
 #[tokio::test]
 async fn media_requires_token_and_supports_range() {
     let s = start(FakeFetcher::new()).await;
-    let (_a, joined) = Client::in_session(&s, "room", "ala", true).await;
+    let (mut a, joined) = Client::in_session(&s, "room", "ala", true).await;
     let ServerMsg::Joined { media_token, .. } = joined else {
         panic!()
     };
     let t = TrackRef {
         source: Source::Youtube,
-        id: "abc".into(),
+        id: "abcdefghijk".into(),
     };
+    // Cached before it is added, so it is ready at once.
     std::fs::write(s.cache.path_for(&t), (0u8..100).collect::<Vec<_>>()).unwrap();
     s.cache.insert(&t).unwrap();
+    a.command(Command::Add {
+        tracks: vec![track(Source::Youtube, "abcdefghijk", 60_000)],
+        next: false,
+    })
+    .await;
+    a.recv_until(|m| matches!(m, ServerMsg::CommandResult { error: None, .. }))
+        .await;
 
-    let url = format!("http://{}/media?source=youtube&id=abc", s.addr);
+    let url = format!("http://{}/media?source=youtube&id=abcdefghijk", s.addr);
     let http = reqwest::Client::new();
     assert_eq!(http.get(&url).send().await.unwrap().status(), 401);
     let bad = http.get(&url).bearer_auth("nope").send().await.unwrap();
@@ -170,7 +178,7 @@ async fn media_requires_token_and_supports_range() {
         r.bytes().await.unwrap().to_vec(),
         (0u8..10).collect::<Vec<_>>()
     );
-    let missing = format!("http://{}/media?source=youtube&id=zzz", s.addr);
+    let missing = format!("http://{}/media?source=youtube&id=zzzzzzzzzzz", s.addr);
     assert_eq!(
         http.get(&missing)
             .bearer_auth(&media_token)
@@ -604,4 +612,49 @@ async fn request_state_is_rate_limited() {
         }
     }
     assert!((1..=2).contains(&states), "{states} states");
+}
+
+#[tokio::test]
+async fn media_of_other_session_is_404() {
+    let s = start(FakeFetcher::new()).await;
+    let (mut a, joined) = Client::in_session(&s, "room-a", "ala", true).await;
+    let ServerMsg::Joined { media_token, .. } = joined else {
+        panic!()
+    };
+    let (mut b, _) = Client::in_session(&s, "room-b", "bob", true).await;
+    for (client, id) in [(&mut a, "yt1yt1yt1yt"), (&mut b, "yt2yt2yt2yt")] {
+        let t = TrackRef {
+            source: Source::Youtube,
+            id: id.into(),
+        };
+        std::fs::write(s.cache.path_for(&t), [1u8; 16]).unwrap();
+        s.cache.insert(&t).unwrap();
+        client
+            .command(Command::Add {
+                tracks: vec![track(Source::Youtube, id, 60_000)],
+                next: false,
+            })
+            .await;
+        client
+            .recv_until(|m| matches!(m, ServerMsg::CommandResult { error: None, .. }))
+            .await;
+    }
+    let http = reqwest::Client::new();
+    let get = |id: &str, token: &str| {
+        http.get(format!("http://{}/media?source=youtube&id={id}", s.addr))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(
+        get("yt1yt1yt1yt", &media_token).await.unwrap().status(),
+        200
+    );
+    // `yt2` is in the cache, but in the other session's queue.
+    assert_eq!(
+        get("yt2yt2yt2yt", &media_token).await.unwrap().status(),
+        404
+    );
+    assert_eq!(get("yt2yt2yt2yt", "wrong").await.unwrap().status(), 401);
+    // Ids that are not ids at all.
+    assert_eq!(get("..%2Fx", &media_token).await.unwrap().status(), 404);
 }

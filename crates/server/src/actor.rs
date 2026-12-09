@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::future::pending;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use plulistentogether_protocol::{
@@ -17,6 +17,10 @@ use crate::clock::ServerClock;
 use crate::media::Downloads;
 use crate::media::cache::Pins;
 use crate::session::Session;
+
+/// The downloadable tracks in a session's queue, shared with the registry
+/// (which uses it to decide who may fetch which file) and with the cache pins.
+pub type QueueTracks = Arc<Mutex<HashSet<TrackRef>>>;
 
 const EVENT_CAPACITY: usize = 16;
 
@@ -103,6 +107,7 @@ impl SessionHandle {
 pub fn spawn_session(
     name: String,
     ctx: ActorContext,
+    queue_tracks: QueueTracks,
     on_expire: Box<dyn FnOnce() + Send>,
 ) -> SessionHandle {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -112,7 +117,7 @@ pub fn spawn_session(
         events: broadcast::channel(EVENT_CAPACITY).0,
         sent_version: 0,
         expires_at: Some(Instant::now() + ctx.empty_ttl),
-        pinned: HashSet::new(),
+        pinned: queue_tracks,
         ctx,
         handle: handle.clone(),
     };
@@ -141,7 +146,7 @@ struct Actor {
     /// Set while the session has no members.
     expires_at: Option<Instant>,
     /// The downloadable tracks of the queue currently pinned in the cache.
-    pinned: HashSet<TrackRef>,
+    pinned: QueueTracks,
     ctx: ActorContext,
     handle: SessionHandle,
 }
@@ -150,7 +155,7 @@ impl Drop for Actor {
     /// However the actor ends (expiry, shutdown, panic), its queue no longer
     /// holds any files.
     fn drop(&mut self) {
-        for t in self.pinned.drain() {
+        for t in self.pinned.lock().unwrap().drain() {
             self.ctx.pins.unpin(&t);
         }
     }
@@ -284,13 +289,14 @@ impl Actor {
             .filter(|e| e.track.source != Source::Spotify)
             .map(|e| e.track.track_ref())
             .collect();
-        for t in now.difference(&self.pinned) {
+        let mut pinned = self.pinned.lock().unwrap();
+        for t in now.difference(&pinned) {
             self.ctx.pins.pin(t);
         }
-        for t in self.pinned.difference(&now) {
+        for t in pinned.difference(&now) {
             self.ctx.pins.unpin(t);
         }
-        self.pinned = now;
+        *pinned = now;
     }
 
     /// Broadcasts the notices and, if the version moved, the new state.
@@ -367,6 +373,7 @@ mod tests {
         let h = spawn_session(
             "s".into(),
             env.ctx.clone(),
+            QueueTracks::default(),
             Box::new(move || flag.store(true, Ordering::SeqCst)),
         );
         (h, expired)
