@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QMessageLogContext>
 #include <QtGlobal>
 #include <QQmlApplicationEngine>
@@ -34,6 +35,9 @@ extern "C" int plt_run_app(int argc, char **argv, void (*after_exec)()) {
   QCoreApplication::setApplicationName(QStringLiteral("PluListenTogether"));
   // The installed `.desktop` file, so Wayland compositors show its icon.
   QGuiApplication::setDesktopFileName(QStringLiteral("plulistentogether"));
+  // Every window's icon (title bar, taskbar, Alt+Tab); on Wayland the
+  // compositor takes it from the desktop file instead.
+  QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/plulistentogether.svg")));
 
   QQmlApplicationEngine engine;
   engine.load(QUrl(QStringLiteral("qrc:/qt/qml/PluListenTogether/qml/Main.qml")));

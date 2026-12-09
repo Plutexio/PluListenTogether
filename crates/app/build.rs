@@ -76,6 +76,21 @@ fn shaders() -> QResource {
     resource
 }
 
+/// Builds packaging/plulistentogether.ico into the .exe, for Explorer and
+/// the taskbar (the window itself gets its icon from Qt).
+#[cfg(windows)]
+fn windows_icon() {
+    println!("cargo::rerun-if-changed=../../packaging/plulistentogether.rc");
+    println!("cargo::rerun-if-changed=../../packaging/plulistentogether.ico");
+    embed_resource::compile_for(
+        "../../packaging/plulistentogether.rc",
+        ["plulistentogether"],
+        embed_resource::NONE,
+    )
+    .manifest_required()
+    .unwrap_or_else(|e| panic!("embedding the Windows icon: {e}"));
+}
+
 fn main() {
     let mut qml = Vec::new();
     files_under(Path::new("qml"), "qml", &mut qml);
@@ -92,6 +107,8 @@ fn main() {
     }
     println!("cargo::rerun-if-changed=qml");
     println!("cargo::rerun-if-changed=../../packaging/plulistentogether.svg");
+    #[cfg(windows)]
+    windows_icon();
 
     // JavaScript libraries are imported by relative path, so they sit beside
     // the QML files in the module's resource folder.
