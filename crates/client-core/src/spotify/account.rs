@@ -24,6 +24,27 @@ pub const SCOPES: &[&str] = &[
     "user-library-read",
 ];
 
+/// The ports the two login redirects come back to (`REDIRECT_URI` and the
+/// Web API app's).
+pub const REDIRECT_PORTS: [u16; 2] = [8898, 8899];
+
+/// A login waits in a blocking listener for the browser to come back; when
+/// the tab is closed it never does and the port stays taken. A request
+/// without a code makes the listener give up and release the port.
+pub fn unblock_redirect_listener(port: u16) {
+    use std::io::Write;
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    // Nothing listening is fine: the attempt may be elsewhere in its flow.
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let _ = stream.write_all(b"GET /login HTTP/1.0\r\n\r\n");
+        let _ = stream.flush();
+    }
+}
+
 struct Inner {
     dir: PathBuf,
     config: SessionConfig,
@@ -73,6 +94,14 @@ impl SpotifyAccount {
         let name = self.login_playback().await?;
         self.inner.web.login_interactive().await?;
         Ok(name)
+    }
+
+    /// Gives up a login that waits for a browser which never comes back, and
+    /// frees its ports. The abandoned attempt then fails; ignore its result.
+    pub fn cancel_login(&self) {
+        for port in REDIRECT_PORTS {
+            unblock_redirect_listener(port);
+        }
     }
 
     /// Opens the browser, waits for the redirect, connects and stores the
@@ -155,7 +184,55 @@ impl SpotifyAccount {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::time::Duration;
+
     use super::*;
+
+    /// A port nobody listens on right now.
+    fn free_port() -> u16 {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn cancel_frees_the_port() {
+        let port = free_port();
+        // The same blocking listener `login_interactive` starts, minus the
+        // browser: it waits for one redirect on `port`.
+        let waiting = std::thread::spawn(move || {
+            OAuthClientBuilder::new(
+                "test-client",
+                &format!("http://127.0.0.1:{port}/login"),
+                SCOPES.to_vec(),
+            )
+            .build()
+            .unwrap()
+            .get_access_token()
+        });
+        // Wait until it holds the port.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "listener never came up"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        unblock_redirect_listener(port);
+        let result = waiting.join().expect("the login thread must not panic");
+        assert!(result.is_err(), "a redirect without a code is no login");
+        // Free again, so the next attempt does not fail with "address in use".
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is still taken");
+    }
+
+    #[test]
+    fn unblocking_a_port_nobody_holds_is_harmless() {
+        unblock_redirect_listener(free_port());
+    }
 
     #[tokio::test]
     async fn no_saved_login_initially() {

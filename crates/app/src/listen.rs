@@ -96,6 +96,10 @@ pub mod qobject {
         #[qinvokable]
         fn spotify_login(self: Pin<&mut Self>);
 
+        /// Gives up a login that waits for the browser and frees its ports.
+        #[qinvokable]
+        fn spotify_cancel_login(self: Pin<&mut Self>);
+
         #[qinvokable]
         fn spotify_logout(self: Pin<&mut Self>);
 
@@ -126,7 +130,7 @@ pub mod qobject {
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -185,6 +189,9 @@ struct Core {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     devices: Mutex<Vec<String>>,
     save_pending: AtomicBool,
+    /// Which login attempt counts; cancelling moves it on, so the abandoned
+    /// attempt's result is ignored.
+    login_attempt: AtomicU64,
     demo: bool,
     demo_started: Instant,
 }
@@ -221,6 +228,7 @@ impl Core {
             tasks: Mutex::new(Vec::new()),
             devices: Mutex::new(Vec::new()),
             save_pending: AtomicBool::new(false),
+            login_attempt: AtomicU64::new(0),
             demo: flag("--demo"),
             demo_started: Instant::now(),
         });
@@ -694,8 +702,14 @@ impl qobject::Listen {
         self.as_mut().set_spotify_busy(true);
         let core = self.core();
         let qt = self.qt_thread();
+        let attempt = core.login_attempt.fetch_add(1, Ordering::SeqCst) + 1;
         core.handle.clone().spawn(async move {
             let result = core.spotify.login_interactive().await;
+            if core.login_attempt.load(Ordering::SeqCst) != attempt {
+                // Cancelled meanwhile: the dialog already moved on.
+                tracing::info!("an abandoned Spotify login ended");
+                return;
+            }
             let _ = qt.queue(move |mut l| {
                 l.as_mut().set_spotify_busy(false);
                 l.as_mut().refresh_spotify();
@@ -709,6 +723,16 @@ impl qobject::Listen {
                 l.as_mut().message(&QString::from(&text), is_error);
             });
         });
+    }
+
+    pub fn spotify_cancel_login(mut self: Pin<&mut Self>) {
+        let core = self.core();
+        core.login_attempt.fetch_add(1, Ordering::SeqCst);
+        self.as_mut().set_spotify_busy(false);
+        let spotify = core.spotify.clone();
+        core.handle
+            .clone()
+            .spawn_blocking(move || spotify.cancel_login());
     }
 
     pub fn spotify_logout(self: Pin<&mut Self>) {

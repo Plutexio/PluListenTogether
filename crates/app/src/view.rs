@@ -119,6 +119,7 @@ pub fn stats_json(
         "device": device,
         "sample_rate": sample_rate,
         "device_lost": device_lost,
+        "app_version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -325,6 +326,7 @@ mod tests {
         assert_eq!(json["device"], "Głośniki");
         assert_eq!(json["sample_rate"], 48_000);
         assert!(stats_json(&m, None, "x", 1, true)["rtt_ms"].is_null());
+        assert_eq!(json["app_version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

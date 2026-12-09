@@ -17,8 +17,17 @@ AppWindow {
     function openDialog(name) {
         if (name === "appearance")
             appearanceDialog.open()
-        else if (name === "spotify" || name === "audio" || name === "diagnostics")
+        else
             openRequested(name)
+    }
+
+    onOpenRequested: name => {
+        if (name === "spotify")
+            spotifyDialog.open()
+        else if (name === "audio")
+            audioDialog.open()
+        else if (name === "diagnostics")
+            diagnosticsDialog.open()
     }
 
     readonly property var pageInfo: [
@@ -61,6 +70,21 @@ AppWindow {
         onSettingsRequested: name => window.openDialog(name)
         onLeaveRequested: Listen.leave()
         onWidthEdited: width => window.setPref("sidebar_width", width)
+    }
+
+    SpotifyDialog {
+        id: spotifyDialog
+    }
+    AudioDialog {
+        id: audioDialog
+        volume: window.volume
+        onVolumeEdited: v => {
+            window.volume = v
+            Listen.setVolume(v)
+        }
+    }
+    DiagnosticsDialog {
+        id: diagnosticsDialog
     }
 
     // The content sheet.
