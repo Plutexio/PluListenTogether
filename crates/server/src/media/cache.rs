@@ -5,10 +5,36 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use plulistentogether_protocol::{Source, TrackRef};
 use sha2::{Digest, Sha256};
+
+/// Tracks that sit in the queue of a live session. The cache never evicts
+/// their files, so a queued track is still there when its turn comes.
+/// Reference counted: several sessions (or entries) may hold the same track.
+#[derive(Clone, Default)]
+pub struct Pins(Arc<Mutex<HashMap<TrackRef, usize>>>);
+
+impl Pins {
+    pub fn pin(&self, t: &TrackRef) {
+        *self.0.lock().unwrap().entry(t.clone()).or_insert(0) += 1;
+    }
+
+    pub fn unpin(&self, t: &TrackRef) {
+        let mut map = self.0.lock().unwrap();
+        if let Some(n) = map.get_mut(t) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(t);
+            }
+        }
+    }
+
+    pub fn is_pinned(&self, t: &TrackRef) -> bool {
+        self.0.lock().unwrap().contains_key(t)
+    }
+}
 
 struct Item {
     size: u64,
@@ -26,6 +52,7 @@ struct Inner {
 pub struct MediaCache {
     dir: PathBuf,
     limit_bytes: u64,
+    pins: Pins,
     inner: Mutex<Inner>,
 }
 
@@ -44,7 +71,7 @@ impl MediaCache {
     /// Creates the directory if needed, indexes the files already in it (the
     /// oldest by modification time count as least recently used) and deletes
     /// leftovers of interrupted downloads.
-    pub fn open(dir: PathBuf, limit_bytes: u64) -> io::Result<MediaCache> {
+    pub fn open(dir: PathBuf, limit_bytes: u64, pins: Pins) -> io::Result<MediaCache> {
         fs::create_dir_all(&dir)?;
         let mut found = Vec::new();
         for entry in fs::read_dir(&dir)? {
@@ -68,8 +95,15 @@ impl MediaCache {
         Ok(MediaCache {
             dir,
             limit_bytes,
+            pins,
             inner: Mutex::new(inner),
         })
+    }
+
+    /// File names of the pinned tracks.
+    fn pinned_names(&self) -> std::collections::HashSet<String> {
+        let map = self.pins.0.lock().unwrap();
+        map.keys().map(|t| file_name(t, ".m4a")).collect()
     }
 
     pub fn path_for(&self, t: &TrackRef) -> PathBuf {
@@ -98,7 +132,7 @@ impl MediaCache {
     }
 
     /// Registers the finished file of `t` and evicts the least recently used
-    /// others until everything fits in the limit.
+    /// others, except pinned ones, until everything fits in the limit.
     pub fn insert(&self, t: &TrackRef) -> io::Result<()> {
         let name = file_name(t, ".m4a");
         let size = fs::metadata(self.dir.join(&name))?.len();
@@ -109,14 +143,18 @@ impl MediaCache {
             inner.total -= old.size;
         }
         inner.total += size;
+        let pinned = self.pinned_names();
         while inner.total > self.limit_bytes {
             let victim = inner
                 .items
                 .iter()
-                .filter(|(n, _)| **n != name)
+                .filter(|(n, _)| **n != name && !pinned.contains(*n))
                 .min_by_key(|(_, i)| i.last_used)
                 .map(|(n, _)| n.clone());
-            let Some(victim) = victim else { break };
+            let Some(victim) = victim else {
+                tracing::warn!("cache over its limit: every remaining file is in a live queue");
+                break;
+            };
             let item = inner.items.remove(&victim).expect("just found");
             inner.total -= item.size;
             let _ = fs::remove_file(self.dir.join(&victim));
@@ -144,7 +182,7 @@ mod tests {
     #[test]
     fn cache_evicts_least_recently_used() {
         let dir = tempfile::tempdir().unwrap();
-        let c = MediaCache::open(dir.path().to_owned(), 25).unwrap();
+        let c = MediaCache::open(dir.path().to_owned(), 25, Pins::default()).unwrap();
         put(&c, "a", 10);
         put(&c, "b", 10);
         c.touch(&t("a"));
@@ -162,7 +200,7 @@ mod tests {
         let old = dir.path().join("0123.m4a");
         fs::write(&part, b"x").unwrap();
         fs::write(&old, b"xyz").unwrap();
-        let _c = MediaCache::open(dir.path().to_owned(), 100).unwrap();
+        let _c = MediaCache::open(dir.path().to_owned(), 100, Pins::default()).unwrap();
         assert!(!part.exists());
         assert!(old.exists());
     }
@@ -170,7 +208,7 @@ mod tests {
     #[test]
     fn paths_are_stable_and_distinct() {
         let dir = tempfile::tempdir().unwrap();
-        let c = MediaCache::open(dir.path().to_owned(), 100).unwrap();
+        let c = MediaCache::open(dir.path().to_owned(), 100, Pins::default()).unwrap();
         assert_eq!(c.path_for(&t("a")), c.path_for(&t("a")));
         assert_ne!(c.path_for(&t("a")), c.path_for(&t("b")));
         assert!(
@@ -178,5 +216,57 @@ mod tests {
                 .to_string_lossy()
                 .ends_with(".part.m4a")
         );
+    }
+
+    #[test]
+    fn pinned_files_survive_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Pins::default();
+        let c = MediaCache::open(dir.path().to_owned(), 25, pins.clone()).unwrap();
+        put(&c, "a", 10);
+        pins.pin(&t("a"));
+        put(&c, "b", 10);
+        put(&c, "c", 10);
+        assert!(c.contains(&t("a")) && c.contains(&t("c")));
+        assert!(!c.contains(&t("b")));
+        assert!(c.path_for(&t("a")).exists());
+    }
+
+    #[test]
+    fn all_pinned_goes_over_limit_without_panic() {
+        // RF5: the new file is stored even when nothing can be evicted.
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Pins::default();
+        let c = MediaCache::open(dir.path().to_owned(), 15, pins.clone()).unwrap();
+        put(&c, "a", 10);
+        pins.pin(&t("a"));
+        put(&c, "b", 10);
+        assert!(c.contains(&t("a")) && c.contains(&t("b")));
+        assert!(c.path_for(&t("b")).exists());
+    }
+
+    #[test]
+    fn unpinned_files_are_evicted_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Pins::default();
+        let c = MediaCache::open(dir.path().to_owned(), 15, pins.clone()).unwrap();
+        put(&c, "a", 10);
+        pins.pin(&t("a"));
+        pins.unpin(&t("a"));
+        put(&c, "b", 10);
+        assert!(!c.contains(&t("a")));
+    }
+
+    #[test]
+    fn pins_count_references() {
+        let pins = Pins::default();
+        pins.pin(&t("a"));
+        pins.pin(&t("a"));
+        pins.unpin(&t("a"));
+        assert!(pins.is_pinned(&t("a")));
+        pins.unpin(&t("a"));
+        assert!(!pins.is_pinned(&t("a")));
+        pins.unpin(&t("a")); // extra unpin is harmless
+        assert!(!pins.is_pinned(&t("a")));
     }
 }

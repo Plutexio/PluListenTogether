@@ -7,6 +7,7 @@ use std::time::Duration;
 use plulistentogether_protocol::{Source, Track};
 use plulistentogether_server::actor::ActorContext;
 use plulistentogether_server::clock::ServerClock;
+use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::fake::FakeFetcher;
 use plulistentogether_server::media::{Downloads, MediaCache};
 use plulistentogether_server::registry::Registry;
@@ -33,7 +34,8 @@ impl TestServer {
 pub async fn start_server() -> TestServer {
     let fake = FakeFetcher::new();
     let dir = tempfile::tempdir().unwrap();
-    let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 28).unwrap());
+    let pins = Pins::default();
+    let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 28, pins.clone()).unwrap());
     let clock = ServerClock::new();
     let downloads = Downloads::new(
         Arc::new(fake.clone()),
@@ -43,6 +45,7 @@ pub async fn start_server() -> TestServer {
     );
     let ctx = ActorContext {
         downloads,
+        pins,
         clock,
         empty_ttl: Duration::from_secs(60),
     };

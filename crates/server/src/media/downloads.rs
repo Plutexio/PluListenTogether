@@ -111,6 +111,7 @@ async fn run(fetcher: &dyn Fetcher, cache: &MediaCache, job: &Job, timeout: Dura
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::cache::Pins;
     use crate::media::fake::FakeFetcher;
     use plulistentogether_protocol::Source;
 
@@ -127,7 +128,8 @@ mod tests {
         timeout: Duration,
     ) -> (Arc<Downloads>, Arc<MediaCache>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20).unwrap());
+        let cache =
+            Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20, Pins::default()).unwrap());
         let d = Downloads::new(Arc::new(fake.clone()), cache.clone(), concurrency, timeout);
         (d, cache, dir)
     }

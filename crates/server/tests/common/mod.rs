@@ -7,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use plulistentogether_protocol::{ClientMsg, Command, ServerMsg, Source, Track};
 use plulistentogether_server::actor::ActorContext;
 use plulistentogether_server::clock::ServerClock;
+use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::fake::FakeFetcher;
 use plulistentogether_server::media::{Downloads, MediaCache};
 use plulistentogether_server::registry::Registry;
@@ -26,7 +27,8 @@ pub struct TestServer {
 
 pub async fn start(fake: FakeFetcher) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
-    let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20).unwrap());
+    let pins = Pins::default();
+    let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20, pins.clone()).unwrap());
     let clock = ServerClock::new();
     let downloads = Downloads::new(
         Arc::new(fake.clone()),
@@ -36,6 +38,7 @@ pub async fn start(fake: FakeFetcher) -> TestServer {
     );
     let ctx = ActorContext {
         downloads,
+        pins,
         clock,
         empty_ttl: Duration::from_secs(60),
     };

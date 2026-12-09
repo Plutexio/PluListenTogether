@@ -4,6 +4,7 @@ use anyhow::Context;
 use plulistentogether_server::actor::ActorContext;
 use plulistentogether_server::clock::ServerClock;
 use plulistentogether_server::config::Config;
+use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::ytdlp::YtDlp;
 use plulistentogether_server::media::{Downloads, Fetcher, MediaCache};
 use plulistentogether_server::registry::Registry;
@@ -43,10 +44,12 @@ async fn main() -> anyhow::Result<()> {
         ),
     }
 
+    let pins = Pins::default();
     let cache = Arc::new(
         MediaCache::open(
             config.cache_dir.clone(),
             config.cache_limit_mb * 1024 * 1024,
+            pins.clone(),
         )
         .with_context(|| format!("cannot open cache {}", config.cache_dir.display()))?,
     );
@@ -60,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let ctx = ActorContext {
         downloads,
+        pins,
         clock,
         empty_ttl: config.empty_session_ttl,
     };

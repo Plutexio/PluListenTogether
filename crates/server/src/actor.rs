@@ -1,19 +1,21 @@
 //! One task per session. It owns the [`Session`] state machine, feeds it the
 //! time and the download progress, and broadcasts every change.
 
+use std::collections::HashSet;
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
 use plulistentogether_protocol::{
     Command, ErrorCode, ErrorInfo, MemberId, MemberStatus, Notice, Prep, ServerMsg, SessionState,
-    TrackRef,
+    Source, TrackRef,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 
 use crate::clock::ServerClock;
 use crate::media::Downloads;
+use crate::media::cache::Pins;
 use crate::session::Session;
 
 const EVENT_CAPACITY: usize = 256;
@@ -21,6 +23,8 @@ const EVENT_CAPACITY: usize = 256;
 #[derive(Clone)]
 pub struct ActorContext {
     pub downloads: Arc<Downloads>,
+    /// Shared with the cache: tracks in live queues are not evicted.
+    pub pins: Pins,
     pub clock: ServerClock,
     /// How long an empty session lives before it is dropped.
     pub empty_ttl: Duration,
@@ -105,6 +109,7 @@ pub fn spawn_session(
         events: broadcast::channel(EVENT_CAPACITY).0,
         sent_version: 0,
         expires_at: Some(Instant::now() + ctx.empty_ttl),
+        pinned: HashSet::new(),
         ctx,
         handle: handle.clone(),
     };
@@ -121,8 +126,20 @@ struct Actor {
     sent_version: u64,
     /// Set while the session has no members.
     expires_at: Option<Instant>,
+    /// The downloadable tracks of the queue currently pinned in the cache.
+    pinned: HashSet<TrackRef>,
     ctx: ActorContext,
     handle: SessionHandle,
+}
+
+impl Drop for Actor {
+    /// However the actor ends (expiry, shutdown, panic), its queue no longer
+    /// holds any files.
+    fn drop(&mut self) {
+        for t in self.pinned.drain() {
+            self.ctx.pins.unpin(&t);
+        }
+    }
 }
 
 async fn sleep_until_opt(t: Option<Instant>) {
@@ -241,8 +258,27 @@ impl Actor {
         notices
     }
 
+    /// Pins the tracks now in the queue and unpins the ones that left it.
+    fn sync_pins(&mut self) {
+        let now: HashSet<TrackRef> = self
+            .session
+            .queue()
+            .iter()
+            .filter(|e| e.track.source != Source::Spotify)
+            .map(|e| e.track.track_ref())
+            .collect();
+        for t in now.difference(&self.pinned) {
+            self.ctx.pins.pin(t);
+        }
+        for t in self.pinned.difference(&now) {
+            self.ctx.pins.unpin(t);
+        }
+        self.pinned = now;
+    }
+
     /// Broadcasts the notices and, if the version moved, the new state.
     fn publish(&mut self, notices: Vec<Notice>) {
+        self.sync_pins();
         if self.session.version() != self.sent_version {
             self.sent_version = self.session.version();
             let _ = self.events.send(Arc::new(ServerMsg::State {
@@ -259,6 +295,7 @@ impl Actor {
 mod tests {
     use super::*;
     use crate::media::MediaCache;
+    use crate::media::cache::Pins;
     use crate::media::fake::FakeFetcher;
     use crate::session::test_util::{sp, yt};
     use plulistentogether_protocol::Playback;
@@ -266,6 +303,7 @@ mod tests {
 
     struct Env {
         ctx: ActorContext,
+        pins: Pins,
         fake: FakeFetcher,
         _dir: tempfile::TempDir,
     }
@@ -273,15 +311,19 @@ mod tests {
     fn env(ttl: Duration) -> Env {
         let fake = FakeFetcher::new();
         let dir = tempfile::tempdir().unwrap();
-        let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20).unwrap());
+        let pins = Pins::default();
+        let cache =
+            Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20, pins.clone()).unwrap());
         let downloads = Downloads::new(Arc::new(fake.clone()), cache, 2, Duration::from_secs(60));
         let ctx = ActorContext {
             downloads,
+            pins: pins.clone(),
             clock: ServerClock::new(),
             empty_ttl: ttl,
         };
         Env {
             ctx,
+            pins,
             fake,
             _dir: dir,
         }
@@ -422,5 +464,60 @@ mod tests {
         let (h, _) = spawn(&e);
         let err = h.command(99, Command::Play).await.unwrap().unwrap_err();
         assert_eq!(err.code, ErrorCode::NotInSession);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_entries_are_pinned_and_released_on_expiry() {
+        // RF4: pins disappear with the session, so the file can be evicted.
+        let e = env(Duration::from_secs(60));
+        let (h, expired) = spawn(&e);
+        let j = h.join("ala".into()).await.unwrap();
+        h.command(
+            j.member_id,
+            Command::Add {
+                tracks: vec![yt("x", 9000), sp("s", 9000)],
+                next: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let x = yt("x", 9000).track_ref();
+        assert!(e.pins.is_pinned(&x));
+        // Spotify tracks have no server file.
+        assert!(!e.pins.is_pinned(&sp("s", 9000).track_ref()));
+        h.leave(j.member_id).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(e.pins.is_pinned(&x));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        assert!(expired.load(Ordering::SeqCst));
+        assert!(!e.pins.is_pinned(&x));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remove_unpins() {
+        let e = env(Duration::from_secs(60));
+        let (h, _) = spawn(&e);
+        let j = h.join("ala".into()).await.unwrap();
+        let add = |tracks| Command::Add {
+            tracks,
+            next: false,
+        };
+        h.command(j.member_id, add(vec![yt("x", 9000), yt("x", 9000)]))
+            .await
+            .unwrap()
+            .unwrap();
+        let x = yt("x", 9000).track_ref();
+        let q = h.snapshot().await.unwrap().queue;
+        h.command(j.member_id, Command::Remove { entry: q[0].id })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(e.pins.is_pinned(&x), "still in the queue once");
+        h.command(j.member_id, Command::Remove { entry: q[1].id })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!e.pins.is_pinned(&x));
     }
 }

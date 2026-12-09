@@ -183,13 +183,16 @@ fn internal() -> ErrorInfo {
 mod tests {
     use super::*;
     use crate::clock::ServerClock;
+    use crate::media::cache::Pins;
     use crate::media::fake::FakeFetcher;
     use crate::media::{Downloads, MediaCache};
     use std::time::Duration;
 
     fn registry(ttl: Duration) -> (Arc<Registry>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20).unwrap());
+        let pins = Pins::default();
+        let cache =
+            Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20, pins.clone()).unwrap());
         let downloads = Downloads::new(
             Arc::new(FakeFetcher::new()),
             cache,
@@ -198,6 +201,7 @@ mod tests {
         );
         let ctx = ActorContext {
             downloads,
+            pins,
             clock: ServerClock::new(),
             empty_ttl: ttl,
         };

@@ -83,6 +83,10 @@ impl Session {
         }
     }
 
+    pub fn queue(&self) -> &[QueueEntry] {
+        &self.queue
+    }
+
     pub fn has_member(&self, id: MemberId) -> bool {
         self.members.iter().any(|m| m.id == id)
     }
