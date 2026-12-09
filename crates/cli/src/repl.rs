@@ -13,7 +13,7 @@ use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::SpotifyAccount;
 use plulistentogether_client_core::text::{artists, mmss, notice_text, status_text};
 use plulistentogether_client_core::{logging, paths};
-use plulistentogether_protocol::{Command, Playback, Prep, SessionState, Track};
+use plulistentogether_protocol::{Command, Playback, Prep, RepeatMode, SessionState, Track};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::commands::{COMMANDS, CliCmd, parse_line};
@@ -128,10 +128,19 @@ fn current_entry(state: &SessionState) -> Option<u64> {
     }
 }
 
+fn repeat_label(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "off",
+        RepeatMode::Queue => "queue",
+        RepeatMode::One => "one",
+    }
+}
+
 fn print_queue(state: &SessionState) {
     if state.queue.is_empty() {
         say("The queue is empty.");
     }
+    say(format!("Repeat: {}", repeat_label(state.repeat)));
     let now = current_entry(state);
     for (i, e) in state.queue.iter().enumerate() {
         let mark = if Some(e.id) == now { "▶" } else { " " };
@@ -374,6 +383,8 @@ async fn run_command(
         CliCmd::Pause => send(Command::Pause).await?,
         CliCmd::Skip => send(Command::Skip { from: current()? }).await?,
         CliCmd::Prev => send(Command::Previous { from: current()? }).await?,
+        CliCmd::Repeat(mode) => send(Command::SetRepeat { mode }).await?,
+        CliCmd::Shuffle => send(Command::Shuffle).await?,
         CliCmd::Seek(s) => {
             send(Command::Seek {
                 position_ms: s * 1000,

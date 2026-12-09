@@ -4,6 +4,10 @@
 //! reads a clock and tests can drive it step by step. Every change visible in
 //! [`Session::snapshot`] bumps [`Session::version`] by exactly one per call.
 
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
+
 use plulistentogether_protocol::{
     Command, EntryId, ErrorCode, ErrorInfo, Member, MemberId, MemberStatus, Notice, Playback, Prep,
     QueueEntry, RepeatMode, ServerTime, SessionState, Source, TrackRef,
@@ -27,6 +31,8 @@ pub struct Outcome {
 }
 
 pub struct Session {
+    repeat: RepeatMode,
+    rng: Box<dyn Rng + Send>,
     name: String,
     version: u64,
     dirty: bool,
@@ -40,7 +46,16 @@ pub struct Session {
 
 impl Session {
     pub fn new(name: String) -> Session {
+        // `ThreadRng` is not `Send`, so seed a `Send` generator from it.
+        Session::with_rng(name, Box::new(StdRng::from_rng(&mut rand::rng())))
+    }
+
+    /// A session with its own source of randomness (for `Shuffle`), so tests
+    /// can be deterministic.
+    pub fn with_rng(name: String, rng: Box<dyn Rng + Send>) -> Session {
         Session {
+            repeat: RepeatMode::Off,
+            rng,
             name,
             version: 0,
             dirty: false,
@@ -63,7 +78,7 @@ impl Session {
             version: self.version,
             queue: self.queue.clone(),
             playback: self.playback.clone(),
-            repeat: RepeatMode::Off,
+            repeat: self.repeat,
             members: self.members.clone(),
         }
     }
@@ -309,10 +324,32 @@ impl Session {
                     && let Some(idx) = self.index_of(from)
                 {
                     self.start(idx + 1, 0, lead);
+                    // Skipping the last entry wraps around in `Queue` mode.
+                    if self.repeat == RepeatMode::Queue && self.playback == Playback::Idle {
+                        self.start(0, 0, lead);
+                    }
                 }
             }
-            Command::SetRepeat { .. } | Command::Shuffle => {
-                return Err(ErrorInfo::new(ErrorCode::BadMessage, "not yet"));
+            Command::SetRepeat { mode } => {
+                if self.repeat != mode {
+                    self.repeat = mode;
+                    self.dirty = true;
+                }
+            }
+            Command::Shuffle => {
+                // Only the entries not played yet: those after the current
+                // one, or after the last played one when idle.
+                let from = match self.current() {
+                    Some(c) => self.index_of(c).map_or(0, |i| i + 1),
+                    None => self.played_count(),
+                };
+                if self.queue.len().saturating_sub(from) >= 2 {
+                    let before: Vec<EntryId> = self.queue[from..].iter().map(|e| e.id).collect();
+                    self.queue[from..].shuffle(&mut *self.rng);
+                    if self.queue[from..].iter().map(|e| e.id).ne(before) {
+                        self.dirty = true;
+                    }
+                }
             }
             Command::Previous { from } => {
                 if self.current() == Some(from)
@@ -407,7 +444,25 @@ impl Session {
             if now < end {
                 break;
             }
+            let dur = self.queue[idx].track.duration_ms;
+            // A zero-length track would loop forever, so repeating needs
+            // some length to make progress.
+            if self.repeat == RepeatMode::One && dur > 0 {
+                self.start(idx, 0, end);
+                continue;
+            }
             self.start(idx + 1, 0, end);
+            if self.repeat == RepeatMode::Queue
+                && self.playback == Playback::Idle
+                && self
+                    .queue
+                    .iter()
+                    .any(|e| e.track.duration_ms > 0 && !matches!(e.prep, Prep::Failed { .. }))
+            {
+                // Nothing follows: the first playable entry starts over.
+                // With every entry failed this leaves the session idle.
+                self.start(0, 0, end);
+            }
         }
         self.commit();
         Vec::new()
@@ -931,6 +986,199 @@ mod tests {
         s.tick(2000);
         assert_eq!(s.snapshot().playback, Playback::Idle);
         assert_eq!(s.next_deadline(), None);
+    }
+
+    fn seeded(name: &str) -> Session {
+        use rand::SeedableRng;
+        Session::with_rng(name.into(), Box::new(rand::rngs::StdRng::seed_from_u64(7)))
+    }
+
+    fn add_at(
+        s: &mut Session,
+        m: MemberId,
+        tracks: Vec<plulistentogether_protocol::Track>,
+        now: i64,
+    ) {
+        cmd(
+            s,
+            m,
+            Command::Add {
+                tracks,
+                next: false,
+            },
+            now,
+        );
+    }
+
+    fn set_repeat(s: &mut Session, m: MemberId, mode: RepeatMode) {
+        cmd(s, m, Command::SetRepeat { mode }, 0);
+    }
+
+    #[test]
+    fn repeat_one_restarts_same_entry_gaplessly() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::One);
+        add_at(&mut s, m, vec![sp("a", 1000), sp("b", 1000)], -250);
+        let [a, _b] = ids(&s)[..] else { panic!() };
+        s.tick(1500);
+        assert_eq!(
+            s.snapshot().playback,
+            Playback::Playing {
+                entry: a,
+                anchor: 1000
+            }
+        );
+    }
+
+    #[test]
+    fn repeat_one_skip_moves_on() {
+        // RF1: repeat only acts on a natural end; Skip goes to the next entry
+        // and Previous below the threshold to the previous one.
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::One);
+        add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
+        let [a, b] = ids(&s)[..] else { panic!() };
+        cmd(&mut s, m, Command::Skip { from: a }, 100);
+        assert!(matches!(s.snapshot().playback, Playback::Playing { entry, .. } if entry == b));
+        cmd(&mut s, m, Command::Previous { from: b }, 1000); // position < 3 s
+        assert!(matches!(s.snapshot().playback, Playback::Playing { entry, .. } if entry == a));
+    }
+
+    #[test]
+    fn repeat_queue_wraps_to_first() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        add_at(&mut s, m, vec![sp("a", 1000), sp("b", 1000)], -250);
+        let [a, b] = ids(&s)[..] else { panic!() };
+        s.tick(1500);
+        assert!(
+            matches!(s.snapshot().playback, Playback::Playing { entry, anchor: 1000 } if entry == b)
+        );
+        s.tick(2500);
+        assert_eq!(
+            s.snapshot().playback,
+            Playback::Playing {
+                entry: a,
+                anchor: 2000
+            }
+        );
+    }
+
+    #[test]
+    fn repeat_queue_skip_on_last_wraps() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
+        let [a, b] = ids(&s)[..] else { panic!() };
+        cmd(&mut s, m, Command::Skip { from: a }, 100);
+        cmd(&mut s, m, Command::Skip { from: b }, 200);
+        assert!(matches!(s.snapshot().playback, Playback::Playing { entry, .. } if entry == a));
+    }
+
+    #[test]
+    fn repeat_queue_all_failed_goes_idle() {
+        // RF2: no endless loop when nothing in the queue can be played.
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        add_at(&mut s, m, vec![sp("a", 1000), yt("b", 1000)], -250);
+        s.set_prep(
+            &yt("b", 1000).track_ref(),
+            Prep::Failed { reason: "x".into() },
+            0,
+        );
+        // Only the Spotify entry is playable; fail it by hand.
+        s.queue[0].prep = Prep::Failed { reason: "x".into() };
+        s.tick(5000);
+        assert_eq!(s.snapshot().playback, Playback::Idle);
+        // An empty queue after a removal goes idle too.
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        add_at(&mut s, m, vec![sp("a", 1000)], -250);
+        let a = ids(&s)[0];
+        cmd(&mut s, m, Command::Remove { entry: a }, 10);
+        s.tick(5000);
+        assert_eq!(s.snapshot().playback, Playback::Idle);
+    }
+
+    #[test]
+    fn repeat_with_zero_length_tracks_does_not_spin() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        add_at(&mut s, m, vec![sp("a", 0)], -250);
+        s.tick(5000);
+        assert_eq!(s.snapshot().playback, Playback::Idle);
+    }
+
+    #[test]
+    fn shuffle_keeps_current_and_history() {
+        let mut s = seeded("s");
+        let m = s.join("ala".into());
+        let mut tracks = vec![sp("h1", 1000), sp("h2", 1000), sp("cur", 100000)];
+        tracks.extend((1..=10).map(|i| sp(&format!("x{i}"), 100000)));
+        add_at(&mut s, m, tracks, -250);
+        let before = ids(&s);
+        cmd(&mut s, m, Command::PlayNow { entry: before[2] }, 0);
+        let v = s.version();
+        cmd(&mut s, m, Command::Shuffle, 0);
+        let after = ids(&s);
+        assert_eq!(after[..3], before[..3]);
+        assert_ne!(after[3..], before[3..]);
+        let mut a = after[3..].to_vec();
+        a.sort();
+        assert_eq!(a, before[3..].to_vec());
+        assert_eq!(s.version(), v + 1);
+    }
+
+    #[test]
+    fn shuffle_noop_cases() {
+        // RF3: fewer than two entries after the current one changes nothing.
+        let mut s = seeded("s");
+        let m = s.join("ala".into());
+        cmd(&mut s, m, Command::Shuffle, 0);
+        assert_eq!(s.version(), 1);
+        add_at(&mut s, m, vec![sp("a", 100000), sp("b", 100000)], -250);
+        let v = s.version();
+        cmd(&mut s, m, Command::Shuffle, 0);
+        assert_eq!(s.version(), v);
+    }
+
+    #[test]
+    fn shuffle_when_idle_shuffles_unplayed() {
+        let mut s = seeded("s");
+        let m = s.join("ala".into());
+        let mut tracks = vec![sp("p", 1000)];
+        tracks.extend((1..=10).map(|i| sp(&format!("x{i}"), 100000)));
+        add_at(&mut s, m, tracks, -250);
+        let before = ids(&s);
+        // Idle with `p` as the last played entry.
+        s.last_played = Some(before[0]);
+        s.playback = Playback::Idle;
+        cmd(&mut s, m, Command::Shuffle, 0);
+        let after = ids(&s);
+        assert_eq!(after[0], before[0]);
+        assert_ne!(after[1..], before[1..]);
+        let mut a = after[1..].to_vec();
+        a.sort();
+        assert_eq!(a, before[1..].to_vec());
+    }
+
+    #[test]
+    fn set_repeat_bumps_once() {
+        let mut s = Session::new("s".into());
+        let m = s.join("ala".into());
+        let v = s.version();
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        assert_eq!(s.version(), v + 1);
+        assert_eq!(s.snapshot().repeat, RepeatMode::Queue);
+        set_repeat(&mut s, m, RepeatMode::Queue);
+        assert_eq!(s.version(), v + 1);
     }
 
     #[test]

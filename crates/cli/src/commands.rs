@@ -1,6 +1,6 @@
 //! Parsing of the lines typed into the REPL.
 
-use plulistentogether_protocol::Source;
+use plulistentogether_protocol::{RepeatMode, Source};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliCmd {
@@ -15,6 +15,8 @@ pub enum CliCmd {
     Skip,
     Prev,
     Seek(u64),
+    Repeat(RepeatMode),
+    Shuffle,
     Queue,
     Status,
     Offset(i32),
@@ -25,7 +27,7 @@ pub enum CliCmd {
 }
 
 pub const COMMANDS: &str = "search yt|sc|sp <text>, add <n>..., url <link>, play, pause, skip, prev, \
-seek <seconds|m:ss>, queue, status, offset <ms>, volume <0-100>, \
+seek <seconds|m:ss>, repeat off|queue|one, shuffle, queue, status, offset <ms>, volume <0-100>, \
 spotify login|logout|whoami, logs, help, quit";
 
 fn parse_seconds(s: &str) -> Result<u64, String> {
@@ -91,6 +93,13 @@ pub fn parse_line(line: &str) -> Result<CliCmd, String> {
         "skip" => no_args(CliCmd::Skip),
         "prev" => no_args(CliCmd::Prev),
         "seek" => parse_seconds(rest).map(CliCmd::Seek),
+        "repeat" => match rest {
+            "off" => Ok(CliCmd::Repeat(RepeatMode::Off)),
+            "queue" => Ok(CliCmd::Repeat(RepeatMode::Queue)),
+            "one" => Ok(CliCmd::Repeat(RepeatMode::One)),
+            _ => Err("usage: repeat off|queue|one".into()),
+        },
+        "shuffle" => no_args(CliCmd::Shuffle),
         "queue" => no_args(CliCmd::Queue),
         "status" => no_args(CliCmd::Status),
         "offset" => rest
@@ -199,5 +208,25 @@ mod tests {
         assert_eq!(parse_line("spotify whoami").unwrap(), CliCmd::SpotifyWhoami);
         assert!(parse_line("spotify").is_err());
         assert!(parse_line("spotify dance").is_err());
+    }
+
+    #[test]
+    fn parses_repeat_and_shuffle() {
+        assert_eq!(
+            parse_line("repeat queue").unwrap(),
+            CliCmd::Repeat(RepeatMode::Queue)
+        );
+        assert_eq!(
+            parse_line("repeat off").unwrap(),
+            CliCmd::Repeat(RepeatMode::Off)
+        );
+        assert_eq!(
+            parse_line("repeat one").unwrap(),
+            CliCmd::Repeat(RepeatMode::One)
+        );
+        assert!(parse_line("repeat").is_err());
+        assert!(parse_line("repeat all").is_err());
+        assert_eq!(parse_line("shuffle").unwrap(), CliCmd::Shuffle);
+        assert!(parse_line("shuffle now").is_err());
     }
 }
