@@ -334,7 +334,7 @@ impl ListenClient {
 
     pub async fn search(&self, source: Source, query: &str) -> Result<Vec<Track>, String> {
         if source == Source::Spotify {
-            webapi::search(&self.spotify, &self.http, query, 20)
+            webapi::search(&self.spotify, &self.http, query, webapi::SEARCH_LIMIT_MAX)
                 .await
                 .map_err(|e| format!("{e:#}"))
         } else {

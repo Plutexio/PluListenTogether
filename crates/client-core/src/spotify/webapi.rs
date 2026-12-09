@@ -54,13 +54,27 @@ pub fn parse_search(json: &serde_json::Value) -> Vec<Track> {
     items.iter().filter_map(parse_track).collect()
 }
 
+/// The most tracks one search may ask for: Spotify answers a larger `limit`
+/// with HTTP 400 for apps in Development Mode since February 2026 (it was 50).
+pub const SEARCH_LIMIT_MAX: u32 = 10;
+
+fn search_limit(requested: u32) -> u32 {
+    requested.clamp(1, SEARCH_LIMIT_MAX)
+}
+
+/// Spotify's own reason in an error reply (`{"error": {"message": …}}`).
+fn error_message(body: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    json["error"]["message"].as_str().map(str::to_owned)
+}
+
 pub async fn search(
     account: &SpotifyAccount,
     http: &reqwest::Client,
     query: &str,
     limit: u32,
 ) -> anyhow::Result<Vec<Track>> {
-    let limit = limit.clamp(1, 50).to_string();
+    let limit = search_limit(limit).to_string();
     // One retry with a fresh token after a 401.
     for attempt in 0..2 {
         let token = account.web().access_token(attempt > 0).await?;
@@ -89,7 +103,13 @@ pub async fn search(
                 ));
             }
             StatusCode::UNAUTHORIZED if attempt == 0 => continue,
-            s if !s.is_success() => return Err(anyhow!("Spotify search failed: HTTP {s}")),
+            s if !s.is_success() => {
+                let reason = error_message(&resp.text().await.unwrap_or_default());
+                return Err(match reason {
+                    Some(reason) => anyhow!("Spotify search failed: HTTP {s}: {reason}"),
+                    None => anyhow!("Spotify search failed: HTTP {s}"),
+                });
+            }
             _ => {}
         }
         let body = resp.text().await.context("bad Spotify search reply")?;
@@ -119,6 +139,21 @@ mod tests {
         );
         assert_eq!(tracks[1].title, "One More Time");
         assert_eq!(tracks[1].artwork_url, None);
+    }
+
+    #[test]
+    fn search_limit_stays_within_spotifys_cap() {
+        assert_eq!(search_limit(20), 10);
+        assert_eq!(search_limit(10), 10);
+        assert_eq!(search_limit(5), 5);
+        assert_eq!(search_limit(0), 1);
+    }
+
+    #[test]
+    fn error_message_comes_from_the_body() {
+        let body = r#"{"error": {"status": 400, "message": "Invalid limit"}}"#;
+        assert_eq!(error_message(body).as_deref(), Some("Invalid limit"));
+        assert_eq!(error_message("<html>bad gateway</html>"), None);
     }
 
     #[test]
