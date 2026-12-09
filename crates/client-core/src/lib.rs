@@ -1,6 +1,7 @@
 //! PluListenTogether client core: connection, clock sync and audio engine.
 
 pub mod audio;
+pub mod client;
 pub mod clock;
 pub mod connection;
 pub mod engine;
@@ -9,6 +10,7 @@ pub mod paths;
 pub mod settings;
 pub mod sources;
 pub mod spotify;
+pub mod text;
 
 /// Sent with every HTTP and WebSocket request; Cloudflare rejects "scripty"
 /// user agents with 403.

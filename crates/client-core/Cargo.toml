@@ -35,3 +35,11 @@ url = "2.5.9"
 plulistentogether-server = { path = "../server", features = ["test-util"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }
+
+[features]
+# Lets integration tests start a `ListenClient` with a fake audio sink.
+test-util = []
+
+[[test]]
+name = "client"
+required-features = ["test-util"]

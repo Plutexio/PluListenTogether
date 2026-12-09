@@ -1,25 +1,19 @@
 //! The interactive part: runs a session from the console.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use plulistentogether_client_core::audio::PcmSource;
 use plulistentogether_client_core::audio::mixer::Scheduled;
 use plulistentogether_client_core::audio::output::{AudioSink, Output};
+use plulistentogether_client_core::client::ListenClient;
 use plulistentogether_client_core::clock::LocalClock;
-use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
-use plulistentogether_client_core::engine::Engine;
+use plulistentogether_client_core::connection::JoinRequest;
 use plulistentogether_client_core::settings::Settings;
-use plulistentogether_client_core::sources::{ServerFiles, Sources};
 use plulistentogether_client_core::spotify::SpotifyAccount;
-use plulistentogether_client_core::spotify::links::{
-    MAX_COLLECTION, SpotifyLink, expand, is_spotify_url, parse_spotify_link,
-};
-use plulistentogether_client_core::spotify::playback::SpotifyPlayback;
-use plulistentogether_client_core::spotify::webapi;
-use plulistentogether_client_core::{audio::file::MediaFetcher, logging, paths};
-use plulistentogether_protocol::{Command, Notice, Playback, Prep, SessionState, Source, Track};
+use plulistentogether_client_core::text::{artists, mmss, notice_text, status_text};
+use plulistentogether_client_core::{logging, paths};
+use plulistentogether_protocol::{Command, Playback, Prep, SessionState, Track};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::commands::{COMMANDS, CliCmd, parse_line};
@@ -125,45 +119,6 @@ fn say(s: impl AsRef<str>) {
     println!("{}", s.as_ref());
 }
 
-fn artists(t: &Track) -> String {
-    if t.artists.is_empty() {
-        t.title.clone()
-    } else {
-        format!("{} - {}", t.artists.join(", "), t.title)
-    }
-}
-
-fn mmss(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
-fn notice_text(n: &Notice) -> String {
-    match n {
-        Notice::CannotPlay {
-            nick,
-            title,
-            reason,
-        } => format!("{nick} nie może odtworzyć „{title}”: {reason}"),
-        Notice::DownloadFailed { title, reason } => {
-            format!("Nie udało się pobrać „{title}”: {reason}")
-        }
-        Notice::Truncated { added, total } => format!("Dodano pierwsze {added} z {total}"),
-    }
-}
-
-fn status_text(s: &ConnStatus) -> String {
-    match s {
-        ConnStatus::Connecting => "Łączenie…".into(),
-        ConnStatus::Connected => "Połączono".into(),
-        ConnStatus::Reconnecting {
-            attempt,
-            last_error,
-        } => format!("Rozłączono ({last_error}); ponawiam, próba {attempt}"),
-        ConnStatus::Failed(e) => format!("Połączenie nieudane: {:?}: {}", e.code, e.message),
-    }
-}
-
 fn current_entry(state: &SessionState) -> Option<u64> {
     match state.playback {
         Playback::Playing { entry, .. }
@@ -252,26 +207,13 @@ pub async fn session(
     };
 
     let _log_guard = logging::init(&paths::log_dir()?)?;
-    let clock = LocalClock::new();
-    let conn = Connection::start(settings.server_url.clone(), join, clock);
-    let out = Arc::new(
-        Output::open(settings.output_device.as_deref(), 0, clock)
-            .context("opening the audio output")?,
-    );
-    let device = out.device_name();
-    out.set_offset_ms(settings.latency_offset_for(&device));
-    out.set_volume(settings.volume);
-    let sink: Arc<dyn AudioSink> = out.clone();
-    let fetcher = MediaFetcher::new(&settings.server_url)?;
     let spotify = spotify_account()?;
-    let sources = Sources::new(
-        ServerFiles::new(fetcher, conn.clone()),
-        SpotifyPlayback::new(spotify.clone()),
-    );
-    let engine = Engine::start(conn.clone(), sink.clone(), Arc::new(sources), clock);
+    let mut client = ListenClient::start(&settings, join, spotify.clone()).await?;
+    let conn = client.connection().clone();
     say(format!(
-        "Output: {device} at {} Hz. Type `help` for commands.",
-        out.sample_rate()
+        "Output: {} at {} Hz. Type `help` for commands.",
+        client.device_name(),
+        client.sample_rate()
     ));
 
     // Background reporting.
@@ -322,19 +264,8 @@ pub async fn session(
             }
         }
     });
-    let device_out = out.clone();
-    tokio::spawn(async move {
-        let mut warned = false;
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if device_out.device_lost() && !warned {
-                warned = true;
-                say("The audio device was lost; restart plt-cli.");
-            }
-        }
-    });
-
     let mut last_results: Vec<Track> = Vec::new();
+    let mut warned = false;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     loop {
         let line = tokio::select! {
@@ -357,11 +288,13 @@ pub async fn session(
         if cmd == CliCmd::Quit {
             break;
         }
+        if client.device_lost() && !warned {
+            warned = true;
+            say("The audio device was lost; restart plt-cli.");
+        }
         if let Err(e) = run_command(
             cmd,
-            &conn,
-            &sink,
-            &out,
+            &mut client,
             &mut settings,
             &settings_path,
             &mut last_results,
@@ -372,22 +305,19 @@ pub async fn session(
             say(format!("Error: {e}"));
         }
     }
-    conn.close();
-    engine.stop();
+    client.close();
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // plain REPL state, not worth a struct yet
 async fn run_command(
     cmd: CliCmd,
-    conn: &Connection,
-    sink: &Arc<dyn AudioSink>,
-    out: &Arc<Output>,
+    client: &mut ListenClient,
     settings: &mut Settings,
     settings_path: &std::path::Path,
     last_results: &mut Vec<Track>,
     spotify: &SpotifyAccount,
 ) -> anyhow::Result<()> {
+    let conn = client.connection().clone();
     let current = || {
         conn.session()
             .borrow()
@@ -395,20 +325,13 @@ async fn run_command(
             .and_then(current_entry)
             .ok_or_else(|| anyhow::anyhow!("nothing is playing"))
     };
-    let send = |c: Command| async move {
-        conn.command(c)
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.message))
-    };
+    let send = |c: Command| async { client.command(c).await.map_err(|e| anyhow::anyhow!("{e}")) };
     match cmd {
         CliCmd::Search { source, query } => {
-            let tracks = if source == Source::Spotify {
-                webapi::search(spotify, &webapi::http_client()?, &query, 10).await?
-            } else {
-                conn.search(source, query)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{}", e.message))?
-            };
+            let tracks = client
+                .search(source, &query)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             if tracks.is_empty() {
                 say("No results.");
             }
@@ -437,26 +360,10 @@ async fn run_command(
             .await?;
         }
         CliCmd::Url(url) => {
-            let (tracks, truncated) = if is_spotify_url(&url) {
-                // Spotify links are expanded here, with the user's own login.
-                let link: SpotifyLink = parse_spotify_link(&url).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "nieobsługiwany link Spotify; dla spotify.link otwórz link w \
-                         przeglądarce i wklej pełny adres (utwór, album lub playlista)"
-                    )
-                })?;
-                expand(spotify, &link, MAX_COLLECTION).await?
-            } else {
-                conn.resolve(url)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{}", e.message))?
-            };
-            let n = tracks.len();
-            send(Command::Add {
-                tracks,
-                next: false,
-            })
-            .await?;
+            let (n, truncated) = client
+                .add_link(&url, false)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             say(if truncated {
                 format!("Added {n} tracks (pierwsze 100)")
             } else {
@@ -492,8 +399,8 @@ async fn run_command(
                     None => say("clock: no samples yet"),
                 }
             }
-            let m = sink.stats();
-            let device = out.device_name();
+            let m = client.stats();
+            let device = client.device_name();
             say(format!(
                 "device: {device} offset_ms={} volume={:.0}",
                 settings.latency_offset_for(&device),
@@ -505,15 +412,15 @@ async fn run_command(
             ));
         }
         CliCmd::Offset(ms) => {
-            let device = out.device_name();
-            sink.set_offset_ms(ms);
+            let device = client.device_name();
+            client.set_offset_ms(ms);
             settings.latency_offsets_ms.insert(device.clone(), ms);
             settings.save(settings_path)?;
             say(format!("Offset for {device}: {ms} ms"));
         }
         CliCmd::Volume(v) => {
             settings.volume = v as f32 / 100.0;
-            sink.set_volume(settings.volume);
+            client.set_volume(settings.volume);
             settings.save(settings_path)?;
         }
         CliCmd::Logs => {
