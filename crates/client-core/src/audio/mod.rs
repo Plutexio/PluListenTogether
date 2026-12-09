@@ -1,5 +1,6 @@
 //! Everything between decoded audio and the sound card.
 
+pub mod devices;
 pub mod file;
 pub mod gain;
 pub mod loudness;

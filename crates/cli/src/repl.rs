@@ -299,7 +299,7 @@ pub async fn session(
         }
         if client.device_lost() && !warned {
             warned = true;
-            say("The audio device was lost; restart plt-cli.");
+            say("The audio device was lost; switching to another one.");
         }
         if let Err(e) = run_command(
             cmd,

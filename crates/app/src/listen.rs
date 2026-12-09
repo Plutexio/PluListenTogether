@@ -137,7 +137,7 @@ use std::time::{Duration, Instant};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use plulistentogether_client_core::audio::output::Output;
-use plulistentogether_client_core::client::{ListenClient, position_ms};
+use plulistentogether_client_core::client::{ClientEvent, ListenClient, position_ms};
 use plulistentogether_client_core::clock::LocalClock;
 use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
 use plulistentogether_client_core::settings::Settings;
@@ -647,18 +647,12 @@ impl qobject::Listen {
         let name = name.to_string();
         let device = Some(name.clone()).filter(|n| !n.is_empty());
         core.handle.clone().spawn(async move {
-            let offset = device
-                .as_deref()
-                .map_or(0, |d| lock(&core.settings).latency_offset_for(d));
-            let mut guard = core.client.write().await;
-            let result = match guard.as_mut() {
+            let guard = core.client.write().await;
+            let result = match guard.as_ref() {
                 // Opening a device blocks for a moment; this is a runtime
                 // worker, not the Qt thread.
                 Some(client) => tokio::task::block_in_place(|| {
-                    client.reopen_output(device.as_deref(), offset)?;
-                    // The default device's real name is only known now.
-                    let actual = client.device_name();
-                    client.set_offset_ms(lock(&core.settings).latency_offset_for(&actual));
+                    client.reopen_output(device.as_deref())?;
                     Ok::<_, anyhow::Error>(())
                 }),
                 None => Ok(()),
@@ -827,6 +821,7 @@ async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
     let mut status = conn.status();
     let mut session = conn.session();
     let mut notices = conn.notices();
+    let mut events = core.client.read().await.as_ref().map(|c| c.events());
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut joined = false;
     loop {
@@ -884,6 +879,24 @@ async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return,
+                }
+            }
+            event = async {
+                match events.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match event {
+                    Ok(ClientEvent::DeviceChanged { name, fallback }) => {
+                        let mut text = format!("Dźwięk: {name}");
+                        if fallback {
+                            text.push_str(" (wybrane urządzenie niedostępne)");
+                        }
+                        let _ = qt.queue(move |mut l| l.as_mut().message(&QString::from(&text), false));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => events = None,
                 }
             }
             _ = tick.tick() => {

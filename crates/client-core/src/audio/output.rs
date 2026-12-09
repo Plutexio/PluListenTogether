@@ -137,6 +137,13 @@ impl Output {
         }
     }
 
+    /// The system default output device, if there is one.
+    pub fn default_device_name() -> Option<String> {
+        cpal::default_host()
+            .default_output_device()
+            .map(|d| device_label(&d))
+    }
+
     pub fn device_name(&self) -> String {
         self.device_name.clone()
     }
