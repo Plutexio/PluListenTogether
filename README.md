@@ -104,6 +104,19 @@ beside it holds the two typefaces). Linux: build it with
 QuickControls2, Widgets (for the tray icon) and ShaderTools (`qsb`), plus the
 ALSA and D-Bus (`libdbus-1`) headers.
 
+Windows build: install Visual Studio 2022 Build Tools ("Desktop development
+with C++"), Rust from [rustup.rs](https://rustup.rs) and Qt 6.8 for MSVC with
+Qt Shader Tools (`pip install aqtinstall`, then
+`aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtshadertools -O C:\Qt`).
+Then, in the repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1       # package in dist\PluListenTogether
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Run  # build and start
+```
+
+CI makes its Windows package with the same script.
+
 Screens (all in Polish):
 
 - **Connect**: server address, server key (only to create a session), nick,

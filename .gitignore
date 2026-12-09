@@ -3,3 +3,4 @@
 .env
 .qmlls.ini
 compose.override.yaml
+/dist
