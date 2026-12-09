@@ -135,13 +135,13 @@ fn request(create: bool, nick: &str) -> JoinRequest {
         JoinRequest::Create {
             server_key: KEY.into(),
             name: "room".into(),
-            password: "pw".into(),
+            password: "password1".into(),
             nick: nick.into(),
         }
     } else {
         JoinRequest::Join {
             name: "room".into(),
-            password: "pw".into(),
+            password: "password1".into(),
             nick: nick.into(),
         }
     }

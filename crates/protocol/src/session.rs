@@ -78,3 +78,6 @@ pub struct SessionState {
     pub repeat: RepeatMode,
     pub members: Vec<Member>,
 }
+
+/// The shortest password a new session may have.
+pub const MIN_PASSWORD_CHARS: usize = 8;

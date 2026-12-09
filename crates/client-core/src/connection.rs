@@ -281,7 +281,15 @@ fn is_fatal(code: ErrorCode) -> bool {
     use ErrorCode::*;
     matches!(
         code,
-        ProtocolMismatch | BadServerKey | BadPassword | InvalidName | SessionExists | NoSuchSession
+        ProtocolMismatch
+            | BadServerKey
+            | BadPassword
+            | InvalidName
+            | SessionExists
+            | NoSuchSession
+            | SessionFull
+            | WeakPassword
+            | TooManyAttempts
     )
 }
 
@@ -508,5 +516,31 @@ fn resolve_pending(inner: &Inner, id: u64, reply: Reply) {
     let tx = inner.shared.lock().unwrap().pending.remove(&id);
     if let Some(tx) = tx {
         let _ = tx.send(reply);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_password_and_too_many_attempts_are_fatal() {
+        // An expired session answers BadPassword: retrying would loop forever
+        // and, with a wrong password, feed the server's attempt limit.
+        for code in [
+            ErrorCode::BadPassword,
+            ErrorCode::TooManyAttempts,
+            ErrorCode::WeakPassword,
+            ErrorCode::SessionFull,
+        ] {
+            assert!(
+                matches!(fatal_or_retry(ErrorInfo::new(code, "x")), Ended::Fatal(_)),
+                "{code:?}"
+            );
+        }
+        assert!(matches!(
+            fatal_or_retry(ErrorInfo::new(ErrorCode::BadMessage, "x")),
+            Ended::Retry(_)
+        ));
     }
 }

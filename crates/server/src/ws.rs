@@ -1,5 +1,6 @@
 //! One WebSocket connection: `AwaitHello` -> `AwaitJoin` -> `InSession`.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ pub const SEARCH_LIMIT: usize = 10;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_NICK_CHARS: usize = 32;
+/// A connection that fails to log in this many times is closed.
+pub const MAX_FAILED_JOINS_PER_CONNECTION: u32 = 3;
 
 enum Conn {
     AwaitHello,
@@ -49,8 +52,9 @@ async fn next_event(conn: &mut Conn) -> Result<Arc<ServerMsg>, broadcast::error:
     }
 }
 
-pub async fn handle(mut socket: WebSocket, state: AppState) {
+pub async fn handle(mut socket: WebSocket, state: AppState, ip: IpAddr) {
     let mut conn = Conn::AwaitHello;
+    let mut failed_joins = 0u32;
     // Results of searches and link resolving come back through here, so a slow
     // yt-dlp never blocks the connection.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
@@ -77,7 +81,7 @@ pub async fn handle(mut socket: WebSocket, state: AppState) {
                         continue;
                     }
                 };
-                match on_message(msg, &mut conn, &state, &out_tx).await {
+                match on_message(msg, &mut conn, &state, &out_tx, ip, &mut failed_joins).await {
                     Step::Reply(replies) => {
                         let mut open = true;
                         for r in replies {
@@ -176,11 +180,37 @@ async fn enter(joinable: Result<Joinable, ErrorInfo>, nick: &str, conn: &mut Con
     }
 }
 
+/// Enters the session, or answers with the error. Too many failed logins on
+/// one connection close it.
+async fn login_step(
+    joinable: Result<Joinable, ErrorInfo>,
+    nick: &str,
+    conn: &mut Conn,
+    failed_joins: &mut u32,
+) -> Step {
+    if let Err(e) = &joinable
+        && matches!(
+            e.code,
+            ErrorCode::BadServerKey | ErrorCode::BadPassword | ErrorCode::TooManyAttempts
+        )
+    {
+        *failed_joins += 1;
+    }
+    let reply = enter(joinable, nick, conn).await;
+    if *failed_joins >= MAX_FAILED_JOINS_PER_CONNECTION {
+        Step::ReplyAndClose(reply)
+    } else {
+        one(reply)
+    }
+}
+
 async fn on_message(
     msg: ClientMsg,
     conn: &mut Conn,
     state: &AppState,
     out: &mpsc::UnboundedSender<ServerMsg>,
+    ip: IpAddr,
+    failed_joins: &mut u32,
 ) -> Step {
     // Ping works in every state.
     if let ClientMsg::Ping { client_time } = msg {
@@ -218,8 +248,11 @@ async fn on_message(
             if let Err(error) = clean_nick(&nick) {
                 return one(ServerMsg::Error { error });
             }
-            let joinable = state.registry.create(&server_key, &name, &password).await;
-            one(enter(joinable, &nick, conn).await)
+            let joinable = state
+                .registry
+                .create(&server_key, &name, &password, ip, &state.limits)
+                .await;
+            login_step(joinable, &nick, conn, failed_joins).await
         }
         (
             Conn::AwaitJoin,
@@ -229,8 +262,11 @@ async fn on_message(
                 nick,
             },
         ) => {
-            let joinable = state.registry.join(&name, &password).await;
-            one(enter(joinable, &nick, conn).await)
+            let joinable = state
+                .registry
+                .join(&name, &password, ip, &state.limits)
+                .await;
+            login_step(joinable, &nick, conn, failed_joins).await
         }
         (Conn::AwaitJoin, _) => one(error(ErrorCode::NotInSession, "join a session first")),
         (

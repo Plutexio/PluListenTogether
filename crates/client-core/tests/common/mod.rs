@@ -15,7 +15,7 @@ use plulistentogether_server::{AppState, serve};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-pub const KEY: &str = "test-key";
+pub const KEY: &str = "test-key-0123456789abcdef-0123456789";
 
 pub struct TestServer {
     pub addr: SocketAddr,
@@ -54,6 +54,8 @@ pub async fn start_server() -> TestServer {
         fetcher: Arc::new(fake.clone()),
         cache: cache.clone(),
         clock,
+        limits: Arc::new(plulistentogether_server::limits::Limits::default()),
+        client_ip_header: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

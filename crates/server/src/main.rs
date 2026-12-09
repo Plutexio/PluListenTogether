@@ -4,6 +4,7 @@ use anyhow::Context;
 use plulistentogether_server::actor::ActorContext;
 use plulistentogether_server::clock::ServerClock;
 use plulistentogether_server::config::Config;
+use plulistentogether_server::limits::Limits;
 use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::ytdlp::YtDlp;
 use plulistentogether_server::media::{Downloads, Fetcher, MediaCache};
@@ -73,6 +74,12 @@ async fn main() -> anyhow::Result<()> {
         fetcher,
         cache,
         clock,
+        limits: Arc::new(Limits::new(
+            config.auth_max_failures,
+            config.auth_window,
+            config.hash_concurrency,
+        )),
+        client_ip_header: config.client_ip_header.clone(),
     };
 
     let listener = tokio::net::TcpListener::bind(config.listen)

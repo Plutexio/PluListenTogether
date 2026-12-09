@@ -13,7 +13,10 @@ use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::SpotifyAccount;
 use plulistentogether_client_core::text::{artists, mmss, notice_text, status_text};
 use plulistentogether_client_core::{logging, paths};
-use plulistentogether_protocol::{Command, Playback, Prep, RepeatMode, SessionState, Track};
+use plulistentogether_protocol::{
+    Command, ErrorCode, ErrorInfo, MIN_PASSWORD_CHARS, Playback, Prep, RepeatMode, SessionState,
+    Track,
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::commands::{COMMANDS, CliCmd, parse_line};
@@ -200,6 +203,15 @@ pub async fn session(
     let join = if create {
         if settings.server_key.is_empty() {
             bail!("no server key: pass --key KEY to create a session");
+        }
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            bail!(
+                "{}",
+                plulistentogether_client_core::text::error_text(&ErrorInfo::new(
+                    ErrorCode::WeakPassword,
+                    ""
+                ))
+            );
         }
         JoinRequest::Create {
             server_key: settings.server_key.clone(),

@@ -178,7 +178,9 @@ use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::{SpotifyAccount, library, links, webapi};
 use plulistentogether_client_core::text::{error_text, notice_text, status_text};
 use plulistentogether_client_core::{logging, paths};
-use plulistentogether_protocol::{Command, Playback, Source, Track};
+use plulistentogether_protocol::{
+    Command, ErrorCode, ErrorInfo, MIN_PASSWORD_CHARS, Playback, Source, Track,
+};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -519,18 +521,21 @@ impl qobject::Listen {
             password.to_string(),
         );
         let problem = if server.is_empty() {
-            Some("Podaj adres serwera.")
+            Some(String::from("Podaj adres serwera."))
         } else if nick.is_empty() {
-            Some("Podaj swój nick.")
+            Some(String::from("Podaj swój nick."))
         } else if name.is_empty() {
-            Some("Podaj nazwę sesji.")
+            Some(String::from("Podaj nazwę sesji."))
         } else if create && key.is_empty() && lock(&core.settings).server_key.is_empty() {
-            Some("Podaj klucz serwera, żeby utworzyć sesję.")
+            Some(String::from("Podaj klucz serwera, żeby utworzyć sesję."))
+        } else if create && password.chars().count() < MIN_PASSWORD_CHARS {
+            Some(error_text(&ErrorInfo::new(ErrorCode::WeakPassword, "")))
         } else {
             None
         };
         if let Some(problem) = problem {
-            self.as_mut().set_connect_error(QString::from(problem));
+            self.as_mut()
+                .set_connect_error(QString::from(problem.as_str()));
             return;
         }
         let settings = {

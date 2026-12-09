@@ -37,7 +37,7 @@ async fn start(server: &TestServer, spotify_dir: &std::path::Path) -> ListenClie
     let join = JoinRequest::Create {
         server_key: KEY.into(),
         name: "room".into(),
-        password: "pw".into(),
+        password: "password1".into(),
         nick: "ala".into(),
     };
     let client = ListenClient::start_with_sink(

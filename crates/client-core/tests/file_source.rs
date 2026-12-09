@@ -33,7 +33,7 @@ async fn server_with_fixture() -> (TestServer, String, Connection) {
         JoinRequest::Create {
             server_key: KEY.into(),
             name: "room".into(),
-            password: "pw".into(),
+            password: "password1".into(),
             nick: "ala".into(),
         },
         LocalClock::new(),

@@ -7,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use plulistentogether_protocol::{ClientMsg, Command, ServerMsg, Source, Track};
 use plulistentogether_server::actor::ActorContext;
 use plulistentogether_server::clock::ServerClock;
+use plulistentogether_server::limits::Limits;
 use plulistentogether_server::media::cache::Pins;
 use plulistentogether_server::media::fake::FakeFetcher;
 use plulistentogether_server::media::{Downloads, MediaCache};
@@ -16,7 +17,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-pub const KEY: &str = "test-key";
+pub const KEY: &str = "test-key-0123456789abcdef-0123456789";
+pub const PASSWORD: &str = "test-password";
 
 pub struct TestServer {
     pub addr: std::net::SocketAddr,
@@ -25,7 +27,17 @@ pub struct TestServer {
     _dir: tempfile::TempDir,
 }
 
+#[derive(Default)]
+pub struct Opts {
+    pub max_failures: Option<u32>,
+    pub client_ip_header: Option<String>,
+}
+
 pub async fn start(fake: FakeFetcher) -> TestServer {
+    start_with(fake, Opts::default()).await
+}
+
+pub async fn start_with(fake: FakeFetcher, opts: Opts) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let pins = Pins::default();
     let cache = Arc::new(MediaCache::open(dir.path().to_owned(), 1 << 20, pins.clone()).unwrap());
@@ -47,6 +59,12 @@ pub async fn start(fake: FakeFetcher) -> TestServer {
         fetcher: Arc::new(fake.clone()),
         cache: cache.clone(),
         clock,
+        limits: Arc::new(Limits::new(
+            opts.max_failures.unwrap_or(10),
+            Duration::from_secs(600),
+            2,
+        )),
+        client_ip_header: opts.client_ip_header,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -89,13 +107,13 @@ impl Client {
             ClientMsg::CreateSession {
                 server_key: KEY.into(),
                 name: name.into(),
-                password: "pw".into(),
+                password: PASSWORD.into(),
                 nick: nick.into(),
             }
         } else {
             ClientMsg::JoinSession {
                 name: name.into(),
-                password: "pw".into(),
+                password: PASSWORD.into(),
                 nick: nick.into(),
             }
         };

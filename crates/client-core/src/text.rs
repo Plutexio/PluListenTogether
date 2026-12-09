@@ -36,7 +36,7 @@ pub fn error_text(e: &ErrorInfo) -> String {
         BadServerKey => "Zły klucz serwera.".into(),
         SessionExists => "Sesja o tej nazwie już istnieje — dołącz do niej.".into(),
         NoSuchSession => "Nie ma takiej sesji (albo wygasła).".into(),
-        BadPassword => "Złe hasło sesji.".into(),
+        BadPassword => "Zła nazwa sesji albo hasło.".into(),
         InvalidName => "Nieprawidłowa nazwa sesji albo nick.".into(),
         NotInSession => "Nie jesteś w żadnej sesji.".into(),
         AlreadyInSession => "Jesteś już w sesji.".into(),
@@ -114,7 +114,7 @@ mod tests {
     fn specific_errors() {
         let e = |c, m: &str| error_text(&ErrorInfo::new(c, m));
         assert_eq!(e(ErrorCode::BadServerKey, ""), "Zły klucz serwera.");
-        assert_eq!(e(ErrorCode::BadPassword, ""), "Złe hasło sesji.");
+        assert_eq!(e(ErrorCode::BadPassword, ""), "Zła nazwa sesji albo hasło.");
         assert_eq!(
             e(ErrorCode::BadMessage, "not connected"),
             "Brak połączenia z serwerem."
@@ -162,7 +162,7 @@ mod tests {
                 ErrorCode::BadPassword,
                 ""
             ))),
-            "Złe hasło sesji."
+            "Zła nazwa sesji albo hasło."
         );
     }
 }

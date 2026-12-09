@@ -10,6 +10,9 @@ Flickable {
 
     readonly property var saved: JSON.parse(Listen.settings)
     readonly property bool joining: Listen.phase === "joining"
+    // A new session needs a password of at least 8 characters (the server
+    // refuses shorter ones).
+    readonly property bool weakPassword: passwordField.text.length < 8
 
     function submit(create) {
         Listen.connectSession(serverField.text, keyField.text, nickField.text,
@@ -113,7 +116,7 @@ Flickable {
                 spacing: 12
 
                 TextButton {
-                    enabled: !root.joining
+                    enabled: !root.joining && !root.weakPassword
                     variant: TextButton.Tonal
                     symbol: "add"
                     text: qsTr("Utwórz sesję")
@@ -132,6 +135,15 @@ Flickable {
                     visible: root.joining
                     running: root.joining
                 }
+            }
+
+            StyledText {
+                width: parent.width
+                visible: passwordField.text.length > 0 && root.weakPassword
+                text: qsTr("Hasło nowej sesji musi mieć co najmniej 8 znaków.")
+                color: Appearance.colors.error
+                wrapMode: Text.Wrap
+                font.pixelSize: Appearance.fontSize.smallie
             }
 
             StyledText {

@@ -1,13 +1,19 @@
 //! All live sessions by name: creating, joining, passwords, media tokens.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use plulistentogether_protocol::{ErrorCode, ErrorInfo};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::{Instant, timeout};
 
 use crate::actor::{ActorContext, SessionHandle, spawn_session};
+use crate::limits::Limits;
 
 const MAX_NAME_CHARS: usize = 64;
 
@@ -37,14 +43,25 @@ pub struct Joinable {
     pub media_token: String,
 }
 
+/// How long a login waits for its turn to hash before giving up.
+pub const HASH_WAIT: Duration = Duration::from_secs(5);
+pub const MIN_PASSWORD_CHARS: usize = plulistentogether_protocol::MIN_PASSWORD_CHARS;
+
 pub struct Registry {
-    server_key: String,
+    /// SHA-256 of the server key; keys are compared by their digests, so the
+    /// comparison takes the same time whatever the lengths.
+    server_key_digest: [u8; 32],
+    /// A hash nobody knows the password of. Joining a session that does not
+    /// exist verifies against it, so that it takes as long as a wrong password.
+    dummy_hash: String,
     ctx: ActorContext,
     sessions: Mutex<HashMap<String, Entry>>,
 }
 
 fn bad_password() -> ErrorInfo {
-    ErrorInfo::new(ErrorCode::BadPassword, "wrong password")
+    // The same for a wrong password and an unknown session, so that session
+    // names cannot be probed.
+    ErrorInfo::new(ErrorCode::BadPassword, "wrong session name or password")
 }
 
 fn random_token() -> String {
@@ -52,13 +69,41 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn hash_password(password: &str) -> Result<String, ()> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|h| h.to_string())
+        .map_err(|_| ())
+}
+
+fn dummy_hash() -> String {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| {
+        let secret: [u8; 16] = rand::random();
+        hash_password(&format!("{secret:?}")).expect("hashing a short password works")
+    })
+    .clone()
+}
+
 impl Registry {
     pub fn new(server_key: String, ctx: ActorContext) -> Arc<Registry> {
         Arc::new(Registry {
-            server_key,
+            server_key_digest: Sha256::digest(server_key.as_bytes()).into(),
+            dummy_hash: dummy_hash(),
             ctx,
             sessions: Mutex::default(),
         })
+    }
+
+    /// A place in the queue for the (memory hungry) password hashing.
+    async fn hash_slot(limits: &Limits) -> Result<OwnedSemaphorePermit, ErrorInfo> {
+        match timeout(HASH_WAIT, limits.hashing.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(ErrorInfo::new(
+                ErrorCode::TooManyAttempts,
+                "the server is busy, try again",
+            )),
+        }
     }
 
     pub async fn create(
@@ -66,27 +111,34 @@ impl Registry {
         server_key: &str,
         name: &str,
         password: &str,
+        ip: IpAddr,
+        limits: &Limits,
     ) -> Result<Joinable, ErrorInfo> {
-        let given: &[u8] = server_key.as_bytes();
-        if !bool::from(given.ct_eq(self.server_key.as_bytes())) {
+        limits.attempts.check(ip, Instant::now())?;
+        let given: [u8; 32] = Sha256::digest(server_key.as_bytes()).into();
+        if !bool::from(given.ct_eq(&self.server_key_digest)) {
+            limits.attempts.failed(ip, Instant::now());
             return Err(ErrorInfo::new(ErrorCode::BadServerKey, "wrong server key"));
         }
         let key = normalize_name(name)?;
-        if password.is_empty() {
-            return Err(bad_password());
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(ErrorInfo::new(
+                ErrorCode::WeakPassword,
+                format!("the password must have at least {MIN_PASSWORD_CHARS} characters"),
+            ));
         }
         if self.sessions.lock().unwrap().contains_key(&key) {
             return Err(session_exists());
         }
+        let permit = Self::hash_slot(limits).await?;
         let password = password.to_owned();
         let password_hash = tokio::task::spawn_blocking(move || {
-            Argon2::default()
-                .hash_password(password.as_bytes())
-                .map(|h| h.to_string())
+            let _permit = permit;
+            hash_password(&password)
         })
         .await
         .map_err(|_| internal())?
-        .map_err(|_| internal())?;
+        .map_err(|()| internal())?;
 
         let mut sessions = self.sessions.lock().unwrap();
         // Someone may have created it while we were hashing.
@@ -119,19 +171,33 @@ impl Registry {
         })
     }
 
-    pub async fn join(&self, name: &str, password: &str) -> Result<Joinable, ErrorInfo> {
+    pub async fn join(
+        &self,
+        name: &str,
+        password: &str,
+        ip: IpAddr,
+        limits: &Limits,
+    ) -> Result<Joinable, ErrorInfo> {
+        limits.attempts.check(ip, Instant::now())?;
         let key = normalize_name(name)?;
-        let (handle, hash, media_token) = {
+        let found = {
             let sessions = self.sessions.lock().unwrap();
-            let e = sessions.get(&key).ok_or_else(no_such_session)?;
-            (
-                e.handle.clone(),
-                e.password_hash.clone(),
-                e.media_token.clone(),
-            )
+            sessions.get(&key).map(|e| {
+                (
+                    e.handle.clone(),
+                    e.password_hash.clone(),
+                    e.media_token.clone(),
+                )
+            })
         };
+        let (known, hash) = match &found {
+            Some((_, hash, _)) => (true, hash.clone()),
+            None => (false, self.dummy_hash.clone()),
+        };
+        let permit = Self::hash_slot(limits).await?;
         let password = password.to_owned();
         let ok = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             PasswordHash::new(&hash).is_ok_and(|h| {
                 Argon2::default()
                     .verify_password(password.as_bytes(), &h)
@@ -140,12 +206,13 @@ impl Registry {
         })
         .await
         .map_err(|_| internal())?;
-        if !ok {
+        let (Some((handle, _, media_token)), true) = (found, ok && known) else {
+            limits.attempts.failed(ip, Instant::now());
             return Err(bad_password());
-        }
+        };
         // The actor may have just expired.
         if handle.snapshot().await.is_none() {
-            return Err(no_such_session());
+            return Err(bad_password());
         }
         Ok(Joinable {
             handle,
@@ -170,10 +237,6 @@ fn session_exists() -> ErrorInfo {
     )
 }
 
-fn no_such_session() -> ErrorInfo {
-    ErrorInfo::new(ErrorCode::NoSuchSession, "no such session")
-}
-
 fn internal() -> ErrorInfo {
     // Hashing only fails on absurd inputs; BadPassword is the closest code.
     ErrorInfo::new(ErrorCode::BadPassword, "cannot process the password")
@@ -186,7 +249,9 @@ mod tests {
     use crate::media::cache::Pins;
     use crate::media::fake::FakeFetcher;
     use crate::media::{Downloads, MediaCache};
-    use std::time::Duration;
+
+    const PW: &str = "password1";
+    const IP: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
 
     fn registry(ttl: Duration) -> (Arc<Registry>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -208,62 +273,137 @@ mod tests {
         (Registry::new("key".into(), ctx), dir)
     }
 
+    async fn create(
+        r: &Arc<Registry>,
+        key: &str,
+        name: &str,
+        pw: &str,
+    ) -> Result<Joinable, ErrorInfo> {
+        r.create(key, name, pw, IP, &Limits::default()).await
+    }
+
+    async fn join(r: &Registry, name: &str, pw: &str) -> Result<Joinable, ErrorInfo> {
+        r.join(name, pw, IP, &Limits::default()).await
+    }
+
     #[tokio::test]
     async fn names_are_case_and_space_insensitive() {
         let (r, _d) = registry(Duration::from_secs(60));
-        r.create("key", "Wieczór ", "pw").await.unwrap();
-        let j = r.join("wieczór", "pw").await.unwrap();
+        create(&r, "key", "Wieczór ", PW).await.unwrap();
+        let j = join(&r, "wieczór", PW).await.unwrap();
         assert_eq!(j.handle.snapshot().await.unwrap().name, "Wieczór");
-        let e = r.create("key", "WIECZÓR", "pw").await.err().unwrap();
+        let e = create(&r, "key", "WIECZÓR", PW).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::SessionExists);
     }
 
     #[tokio::test]
     async fn bad_server_key_rejected() {
         let (r, _d) = registry(Duration::from_secs(60));
-        let e = r.create("nope", "s", "pw").await.err().unwrap();
+        let e = create(&r, "nope", "s", PW).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::BadServerKey);
-        let e = r.create("key", "s", "").await.err().unwrap();
-        assert_eq!(e.code, ErrorCode::BadPassword);
+    }
+
+    #[tokio::test]
+    async fn server_key_compare() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        // A different length, and the same length with other contents.
+        for bad in ["k", "a-much-longer-wrong-key", "kez"] {
+            let e = create(&r, bad, "s", PW).await.err().unwrap();
+            assert_eq!(e.code, ErrorCode::BadServerKey, "{bad}");
+        }
+        create(&r, "key", "s", PW).await.unwrap();
     }
 
     #[tokio::test]
     async fn wrong_password_rejected() {
         let (r, _d) = registry(Duration::from_secs(60));
-        r.create("key", "s", "pw").await.unwrap();
-        let e = r.join("s", "other").await.err().unwrap();
+        create(&r, "key", "s", PW).await.unwrap();
+        let e = join(&r, "s", "other").await.err().unwrap();
         assert_eq!(e.code, ErrorCode::BadPassword);
     }
 
     #[tokio::test]
-    async fn unknown_session_rejected() {
+    async fn unknown_session_and_wrong_password_look_the_same() {
         let (r, _d) = registry(Duration::from_secs(60));
-        let e = r.join("ghost", "pw").await.err().unwrap();
-        assert_eq!(e.code, ErrorCode::NoSuchSession);
+        create(&r, "key", "s", PW).await.unwrap();
+        let wrong = join(&r, "s", "other-password").await.err().unwrap();
+        let ghost = join(&r, "ghost", PW).await.err().unwrap();
+        assert_eq!(wrong.code, ErrorCode::BadPassword);
+        assert_eq!(ghost, wrong);
+        assert_eq!(ghost.message, "wrong session name or password");
+    }
+
+    #[tokio::test]
+    async fn short_password_rejected_on_create() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let e = create(&r, "key", "s", "1234567").await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::WeakPassword);
+        let e = create(&r, "key", "s", "").await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::WeakPassword);
+        create(&r, "key", "s", "12345678").await.unwrap();
+        // Characters, not bytes.
+        create(&r, "key", "t", "żżżżżżżż").await.unwrap();
+        // Joining only verifies the password; its length is not checked.
+        let e = join(&r, "s", "1").await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::BadPassword);
     }
 
     #[tokio::test]
     async fn empty_and_too_long_names_rejected() {
         let (r, _d) = registry(Duration::from_secs(60));
         for n in ["", "   "] {
-            let e = r.create("key", n, "pw").await.err().unwrap();
+            let e = create(&r, "key", n, PW).await.err().unwrap();
             assert_eq!(e.code, ErrorCode::InvalidName);
         }
-        let e = r.create("key", &"a".repeat(65), "pw").await.err().unwrap();
+        let e = create(&r, "key", &"a".repeat(65), PW).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::InvalidName);
-        r.create("key", &"a".repeat(64), "pw").await.unwrap();
+        create(&r, "key", &"a".repeat(64), PW).await.unwrap();
         assert!(normalize_name(&"ł".repeat(64)).is_ok());
     }
 
     #[tokio::test(start_paused = true)]
     async fn token_valid_only_for_live_sessions() {
         let (r, _d) = registry(Duration::from_secs(60));
-        let j = r.create("key", "s", "pw").await.unwrap();
+        let j = create(&r, "key", "s", PW).await.unwrap();
         assert!(r.token_valid(&j.media_token));
         assert!(!r.token_valid("other"));
         tokio::time::sleep(Duration::from_secs(61)).await;
         assert!(!r.token_valid(&j.media_token));
-        let e = r.join("s", "pw").await.err().unwrap();
-        assert_eq!(e.code, ErrorCode::NoSuchSession);
+        // An expired session looks like any unknown one.
+        let e = join(&r, "s", PW).await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::BadPassword);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hashing_is_bounded() {
+        let (r, _d) = registry(Duration::from_secs(600));
+        let limits = Limits::new(10, Duration::from_secs(600), 1);
+        r.create("key", "s", PW, IP, &limits).await.unwrap();
+        let held = limits.hashing.clone().acquire_owned().await.unwrap();
+        let e = r.join("s", PW, IP, &limits).await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::TooManyAttempts);
+        // Waiting for a hash slot is not a failed login.
+        drop(held);
+        r.join("s", PW, IP, &limits).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failures_are_counted_but_success_is_not() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let limits = Limits::new(2, Duration::from_secs(600), 2);
+        r.create("key", "s", PW, IP, &limits).await.unwrap();
+        for _ in 0..5 {
+            r.join("s", PW, IP, &limits).await.unwrap();
+        }
+        for _ in 0..2 {
+            let e = r
+                .join("s", "bad-password", IP, &limits)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(e.code, ErrorCode::BadPassword);
+        }
+        let e = r.join("s", PW, IP, &limits).await.err().unwrap();
+        assert_eq!(e.code, ErrorCode::TooManyAttempts);
     }
 }

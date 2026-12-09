@@ -1,8 +1,11 @@
 //! The HTTP router: `/health`, `/ws` and `/media`.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Router;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -13,6 +16,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::clock::ServerClock;
+use crate::limits::Limits;
 use crate::media::{Fetcher, MediaCache};
 use crate::registry::Registry;
 use crate::ws;
@@ -23,6 +27,11 @@ pub struct AppState {
     pub fetcher: Arc<dyn Fetcher>,
     pub cache: Arc<MediaCache>,
     pub clock: ServerClock,
+    pub limits: Arc<Limits>,
+    /// Header carrying the real client IP when the server sits behind a proxy
+    /// that sets it (Cloudflare: `cf-connecting-ip`). `None` trusts only the
+    /// socket address.
+    pub client_ip_header: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -33,11 +42,30 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn ws_upgrade(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+/// The address a client is rate limited by: the configured proxy header when
+/// it holds an IP, else the peer of the socket, else `0.0.0.0`.
+pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, header: Option<&str>) -> IpAddr {
+    header
+        .and_then(|name| headers.get(name)?.to_str().ok()?.trim().parse().ok())
+        .or(peer.map(|p| p.ip()))
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+async fn ws_upgrade(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let ip = client_ip(
+        &headers,
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        state.client_ip_header.as_deref(),
+    );
     upgrade
         // Commands and track lists are small; this only bounds abuse.
         .max_message_size(1 << 20)
-        .on_upgrade(move |socket| ws::handle(socket, state))
+        .on_upgrade(move |socket| ws::handle(socket, state, ip))
 }
 
 #[derive(Deserialize)]
@@ -79,5 +107,34 @@ async fn media(
     {
         Ok(response) => response.into_response(),
         Err(never) => match never {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_ip_prefers_header_only_when_configured() {
+        let peer: SocketAddr = "192.0.2.7:5000".parse().unwrap();
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", "203.0.113.9".parse().unwrap());
+        let ip = |h: &HeaderMap, peer, name| client_ip(h, peer, name);
+        // Configured and valid.
+        assert_eq!(
+            ip(&h, Some(peer), Some("cf-connecting-ip")),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
+        );
+        // Garbage falls back to the peer.
+        h.insert("cf-connecting-ip", "not an ip".parse().unwrap());
+        assert_eq!(ip(&h, Some(peer), Some("cf-connecting-ip")), peer.ip());
+        // Not configured: the header is ignored.
+        h.insert("cf-connecting-ip", "203.0.113.9".parse().unwrap());
+        assert_eq!(ip(&h, Some(peer), None), peer.ip());
+        // Neither.
+        assert_eq!(
+            ip(&HeaderMap::new(), None, Some("cf-connecting-ip")),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
     }
 }

@@ -13,7 +13,7 @@ fn create(name: &str, nick: &str) -> JoinRequest {
     JoinRequest::Create {
         server_key: KEY.into(),
         name: name.into(),
-        password: "pw".into(),
+        password: "password1".into(),
         nick: nick.into(),
     }
 }
@@ -42,7 +42,7 @@ async fn create_then_join_share_state() {
     wait_status(&a, |s| *s == ConnStatus::Connected, 5).await;
     let b = Connection::start(
         server.ws_url(),
-        join("room", "bob", "pw"),
+        join("room", "bob", "password1"),
         LocalClock::new(),
     );
     wait_status(&b, |s| *s == ConnStatus::Connected, 5).await;

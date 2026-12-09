@@ -243,7 +243,7 @@ async fn join_errors_keep_the_connection() {
     })
     .await;
     assert!(
-        matches!(c.recv().await.unwrap(), ServerMsg::Error { error } if error.code == ErrorCode::NoSuchSession)
+        matches!(c.recv().await.unwrap(), ServerMsg::Error { error } if error.code == ErrorCode::BadPassword)
     );
     c.send(&ClientMsg::CreateSession {
         server_key: "bad".into(),
@@ -269,7 +269,7 @@ async fn invalid_nick_does_not_create_the_session() {
     let create = |nick: &str| ClientMsg::CreateSession {
         server_key: KEY.into(),
         name: "wieczór".into(),
-        password: "pw".into(),
+        password: PASSWORD.into(),
         nick: nick.into(),
     };
     c.send(&create("   ")).await;
@@ -278,4 +278,85 @@ async fn invalid_nick_does_not_create_the_session() {
     );
     c.send(&create("ala")).await;
     assert!(matches!(c.recv().await.unwrap(), ServerMsg::Joined { .. }));
+}
+
+async fn hello(s: &TestServer, ip: Option<&str>) -> Client {
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        format!("ws://{}/ws", s.addr),
+    )
+    .unwrap();
+    if let Some(ip) = ip {
+        req.headers_mut()
+            .insert("cf-connecting-ip", ip.parse().unwrap());
+    }
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut c = Client { ws };
+    c.send(&ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+    })
+    .await;
+    c.recv_until(|m| matches!(m, ServerMsg::Welcome { .. }))
+        .await;
+    c
+}
+
+fn join_msg(password: &str) -> ClientMsg {
+    ClientMsg::JoinSession {
+        name: "room".into(),
+        password: password.into(),
+        nick: "bob".into(),
+    }
+}
+
+fn limited() -> Opts {
+    Opts {
+        max_failures: Some(3),
+        client_ip_header: Some("cf-connecting-ip".into()),
+    }
+}
+
+#[tokio::test]
+async fn failed_joins_are_limited_per_ip() {
+    let s = start_with(FakeFetcher::new(), limited()).await;
+    let (_a, _) = Client::in_session(&s, "room", "ala", true).await;
+    for _ in 0..3 {
+        let mut c = hello(&s, Some("10.0.0.1")).await;
+        c.send(&join_msg("wrong-password")).await;
+        let m = c.recv_until(|m| matches!(m, ServerMsg::Error { .. })).await;
+        assert!(matches!(m, ServerMsg::Error { error } if error.code == ErrorCode::BadPassword));
+    }
+    let mut c = hello(&s, Some("10.0.0.1")).await;
+    c.send(&join_msg(PASSWORD)).await;
+    let m = c.recv_until(|m| matches!(m, ServerMsg::Error { .. })).await;
+    assert!(matches!(m, ServerMsg::Error { error } if error.code == ErrorCode::TooManyAttempts));
+    // Somebody else is not affected.
+    let mut c = hello(&s, Some("10.0.0.2")).await;
+    c.send(&join_msg(PASSWORD)).await;
+    c.recv_until(|m| matches!(m, ServerMsg::Joined { .. }))
+        .await;
+}
+
+#[tokio::test]
+async fn connection_closed_after_three_failures() {
+    let s = start(FakeFetcher::new()).await;
+    let (_a, _) = Client::in_session(&s, "room", "ala", true).await;
+    let mut c = hello(&s, None).await;
+    for _ in 0..3 {
+        c.send(&join_msg("wrong-password")).await;
+        let m = c.recv().await.unwrap();
+        assert!(matches!(m, ServerMsg::Error { error } if error.code == ErrorCode::BadPassword));
+    }
+    assert!(c.recv().await.is_none(), "connection should be closed");
+}
+
+#[tokio::test]
+async fn correct_password_never_counts() {
+    let s = start_with(FakeFetcher::new(), limited()).await;
+    let (_a, _) = Client::in_session(&s, "room", "ala", true).await;
+    for _ in 0..20 {
+        let mut c = hello(&s, Some("10.0.0.1")).await;
+        c.send(&join_msg(PASSWORD)).await;
+        c.recv_until(|m| matches!(m, ServerMsg::Joined { .. }))
+            .await;
+    }
 }
