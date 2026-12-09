@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: ./scripts/build-windows.ps1 -Out PluListenTogether
       # The packaged app must get as far as its window: a QML module that does
-      # not load makes it quit at once with the reasons on stderr.
+      # not load makes it quit at once, its reasons in the log.
       - name: Smoke test (the window loads)
         shell: pwsh
         env:
@@ -41,8 +41,11 @@ jobs:
           Start-Sleep -Seconds 15
           $exited = $p.HasExited
           if (-not $exited) { Stop-Process -Id $p.Id -Force }
-          Get-Content smoke.err
-          if ($exited) { throw "the app quit at start (exit code $($p.ExitCode))" }
+          if ($exited) {
+            # A Windows build has no console: Qt's reasons are in its log.
+            Get-Content "$env:APPDATA/PluListenTogether/logs/*" -ErrorAction SilentlyContinue
+            throw "the app quit at start (exit code $($p.ExitCode))"
+          }
       - name: Archive
         shell: pwsh
         env:

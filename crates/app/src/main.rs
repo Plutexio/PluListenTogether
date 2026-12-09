@@ -1,3 +1,7 @@
+// A release build on Windows is a GUI program: no console window beside it.
+// Qt's messages reach the log file instead (see `plt_qt_message`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod config;
 mod demo;
 mod discord;
@@ -11,11 +15,46 @@ mod view;
 #[cfg(windows)]
 mod win_hwnd;
 
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 
 unsafe extern "C" {
     /// See `app_shim.cpp`: runs the Qt application until it quits.
     fn plt_run_app(argc: c_int, argv: *mut *mut c_char, after_exec: extern "C" fn()) -> c_int;
+}
+
+/// Qt's message types (`QtMsgType`), as `app_shim.cpp` passes them.
+#[derive(Debug, PartialEq)]
+enum QtLevel {
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+fn qt_level(qt_msg_type: c_int) -> QtLevel {
+    match qt_msg_type {
+        0 => QtLevel::Debug,
+        4 => QtLevel::Info,
+        1 => QtLevel::Warning,
+        // QtCriticalMsg, QtFatalMsg and anything newer.
+        _ => QtLevel::Error,
+    }
+}
+
+/// Called from `app_shim.cpp` for every Qt message.
+#[unsafe(no_mangle)]
+extern "C" fn plt_qt_message(qt_msg_type: c_int, text: *const c_char) {
+    if text.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes a NUL-terminated string that outlives the call.
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    match qt_level(qt_msg_type) {
+        QtLevel::Debug => tracing::debug!(target: "qt", "{text}"),
+        QtLevel::Info => tracing::info!(target: "qt", "{text}"),
+        QtLevel::Warning => tracing::warn!(target: "qt", "{text}"),
+        QtLevel::Error => tracing::error!(target: "qt", "{text}"),
+    }
 }
 
 extern "C" fn after_exec() {
@@ -42,4 +81,18 @@ fn main() -> std::process::ExitCode {
     let code = unsafe { plt_run_app(args.len() as c_int, argv.as_mut_ptr(), after_exec) };
     // Returning (not `exit`) lets the log guard flush.
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qt_message_types_map_to_levels() {
+        assert_eq!(qt_level(0), QtLevel::Debug);
+        assert_eq!(qt_level(1), QtLevel::Warning);
+        assert_eq!(qt_level(2), QtLevel::Error);
+        assert_eq!(qt_level(3), QtLevel::Error);
+        assert_eq!(qt_level(4), QtLevel::Info);
+    }
 }
