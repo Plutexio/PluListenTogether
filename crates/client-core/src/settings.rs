@@ -7,6 +7,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::private_fs;
+use crate::recent::RecentSession;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +21,8 @@ pub struct Settings {
     pub volume: f32,
     /// Even out YouTube and SoundCloud loudness to Spotify's level.
     pub normalize_volume: bool,
+    /// The sessions entered lately, newest first. Holds their passwords.
+    pub recent_sessions: Vec<RecentSession>,
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
             latency_offsets_ms: BTreeMap::new(),
             volume: 1.0,
             normalize_volume: true,
+            recent_sessions: Vec::new(),
         }
     }
 }
@@ -48,7 +52,7 @@ impl Settings {
         }
     }
 
-    /// Atomic and private (it holds the server key): the file is `0600` and
+    /// Atomic and private (it holds the server key and session passwords): the file is `0600` and
     /// its directory `0700`.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
@@ -88,6 +92,12 @@ mod tests {
             ..Settings::default()
         };
         s.latency_offsets_ms.insert("Speakers".into(), -40);
+        s.recent_sessions.push(RecentSession {
+            server_url: "wss://h/ws".into(),
+            name: "Wieczór".into(),
+            password: "password1".into(),
+            room_id: "ab".repeat(32),
+        });
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
     }
@@ -102,6 +112,16 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
+    }
+
+    #[test]
+    fn old_file_without_recent_sessions_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "nick = \"ala\"\n").unwrap();
+        let s = Settings::load(&path).unwrap();
+        assert_eq!(s.nick, "ala");
+        assert!(s.recent_sessions.is_empty());
     }
 
     #[test]

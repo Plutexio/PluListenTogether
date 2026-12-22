@@ -12,7 +12,7 @@ use plulistentogether_client_core::connection::JoinRequest;
 use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::SpotifyAccount;
 use plulistentogether_client_core::text::{artists, mmss, notice_text, status_text};
-use plulistentogether_client_core::{logging, paths};
+use plulistentogether_client_core::{logging, paths, recent};
 use plulistentogether_protocol::{
     Command, ErrorCode, ErrorInfo, MIN_PASSWORD_CHARS, Playback, Prep, RepeatMode, SessionState,
     Track,
@@ -222,8 +222,12 @@ pub async fn session(
                 ))
             );
         }
+        // Recreating a session keeps the id the friends know it by.
+        let room_id = recent::room_id_for(&settings.recent_sessions, &settings.server_url, &name)
+            .map(str::to_owned);
         JoinRequest::Create {
             server_key: settings.server_key.clone(),
+            room_id,
             name,
             password,
             nick: settings.nick.clone(),

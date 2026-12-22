@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use plulistentogether_protocol::{
     ClientMsg, Command, ErrorCode, ErrorInfo, MemberId, MemberStatus, Notice, PROTOCOL_VERSION,
-    ServerMsg, SessionState, Source, Track,
+    ServerMsg, SessionState, Source, Track, valid_room_id,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -39,6 +39,8 @@ pub enum JoinRequest {
         name: String,
         password: String,
         nick: String,
+        /// The id to give the session, if it was known before.
+        room_id: Option<String>,
     },
     Join {
         name: String,
@@ -55,12 +57,13 @@ impl JoinRequest {
                 name,
                 password,
                 nick,
+                room_id,
             } => ClientMsg::CreateSession {
                 server_key,
                 name,
                 password,
                 nick,
-                room_id: None,
+                room_id,
             },
             JoinRequest::Join {
                 name,
@@ -121,6 +124,7 @@ struct Inner {
     clock_sync: Arc<Mutex<ClockSync>>,
     media_token: Mutex<Option<String>>,
     member_id: Mutex<Option<MemberId>>,
+    room_id: Mutex<Option<String>>,
     last_status: Mutex<Option<MemberStatus>>,
     shared: Mutex<Shared>,
     next_request: AtomicU64,
@@ -160,6 +164,7 @@ impl Connection {
             clock_sync: Arc::new(Mutex::new(ClockSync::new())),
             media_token: Mutex::new(None),
             member_id: Mutex::new(None),
+            room_id: Mutex::new(None),
             last_status: Mutex::new(None),
             shared: Mutex::new(Shared::default()),
             next_request: AtomicU64::new(1),
@@ -191,6 +196,12 @@ impl Connection {
 
     pub fn member_id(&self) -> Option<MemberId> {
         *self.inner.member_id.lock().unwrap()
+    }
+
+    /// The secret id of the session; `None` before joining and with a server
+    /// that does not give one.
+    pub fn room_id(&self) -> Option<String> {
+        self.inner.room_id.lock().unwrap().clone()
     }
 
     async fn request(&self, build: impl FnOnce(u64) -> ClientMsg) -> Result<Reply, ErrorInfo> {
@@ -430,22 +441,24 @@ async fn connect_inner(
                     member_id,
                     media_token,
                     state,
-                    ..
-                } => return Ok((member_id, media_token, state)),
+                    room_id,
+                } => return Ok((member_id, media_token, room_id, state)),
                 ServerMsg::Error { error } => return Err(fatal_or_retry(error)),
                 _ => {}
             }
         }
     };
-    let (member_id, media_token, state) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
-        .await
-        .map_err(|_| retry("handshake timeout".into()))??;
+    let (member_id, media_token, room_id, state) =
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+            .await
+            .map_err(|_| retry("handshake timeout".into()))??;
 
     // Joined.
     *joined_once = true;
     let (sink_tx, mut sink_rx) = mpsc::unbounded_channel();
     *inner.member_id.lock().unwrap() = Some(member_id);
     *inner.media_token.lock().unwrap() = Some(media_token);
+    *inner.room_id.lock().unwrap() = room_id.filter(|id| valid_room_id(id));
     let mut version = state.version;
     inner.session.send_replace(Some(state));
     {

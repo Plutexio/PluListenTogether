@@ -558,6 +558,7 @@ impl qobject::Listen {
                 name,
                 password,
                 nick,
+                room_id: None,
             }
         } else {
             JoinRequest::Join {

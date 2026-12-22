@@ -39,6 +39,7 @@ async fn start(server: &TestServer, spotify_dir: &std::path::Path) -> ListenClie
         name: "room".into(),
         password: "password1".into(),
         nick: "ala".into(),
+        room_id: None,
     };
     let client = ListenClient::start_with_sink(
         &settings,

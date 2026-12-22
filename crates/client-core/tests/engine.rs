@@ -137,6 +137,7 @@ fn request(create: bool, nick: &str) -> JoinRequest {
             name: "room".into(),
             password: "password1".into(),
             nick: nick.into(),
+            room_id: None,
         }
     } else {
         JoinRequest::Join {

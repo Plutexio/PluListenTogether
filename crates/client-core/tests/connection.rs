@@ -15,6 +15,7 @@ fn create(name: &str, nick: &str) -> JoinRequest {
         name: name.into(),
         password: "password1".into(),
         nick: nick.into(),
+        room_id: None,
     }
 }
 
@@ -65,6 +66,29 @@ async fn create_then_join_share_state() {
     .expect("B never saw playback");
     assert_eq!(state.unwrap().queue.len(), 1);
     assert!(b.media_token().is_some());
+}
+
+#[tokio::test]
+async fn create_sends_and_reports_room_id() {
+    let server = start_server().await;
+    let id = "ab".repeat(32);
+    let request = JoinRequest::Create {
+        server_key: KEY.into(),
+        name: "room".into(),
+        password: "password1".into(),
+        nick: "ala".into(),
+        room_id: Some(id.clone()),
+    };
+    let a = Connection::start(server.ws_url(), request, LocalClock::new());
+    wait_status(&a, |s| *s == ConnStatus::Connected, 5).await;
+    assert_eq!(a.room_id(), Some(id.clone()));
+    let b = Connection::start(
+        server.ws_url(),
+        join("room", "bob", "password1"),
+        LocalClock::new(),
+    );
+    wait_status(&b, |s| *s == ConnStatus::Connected, 5).await;
+    assert_eq!(b.room_id(), Some(id));
 }
 
 #[tokio::test]

@@ -35,6 +35,7 @@ async fn server_with_fixture() -> (TestServer, String, Connection) {
             name: "room".into(),
             password: "password1".into(),
             nick: "ala".into(),
+            room_id: None,
         },
         LocalClock::new(),
     );
