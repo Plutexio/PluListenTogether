@@ -208,6 +208,7 @@ async fn enter(joinable: Result<Joinable, ErrorInfo>, nick: &str, conn: &mut Con
         let Joinable {
             handle,
             media_token,
+            room_id,
         } = joinable?;
         let JoinedSession {
             member_id,
@@ -217,11 +218,11 @@ async fn enter(joinable: Result<Joinable, ErrorInfo>, nick: &str, conn: &mut Con
             .join(nick)
             .await
             .ok_or_else(|| ErrorInfo::new(ErrorCode::NoSuchSession, "the session has expired"))??;
-        Ok::<_, ErrorInfo>((handle, member_id, media_token, state, events))
+        Ok::<_, ErrorInfo>((handle, member_id, media_token, room_id, state, events))
     }
     .await;
     match result {
-        Ok((handle, member, media_token, state, events)) => {
+        Ok((handle, member, media_token, room_id, state, events)) => {
             *conn = Conn::InSession {
                 handle,
                 member,
@@ -231,6 +232,7 @@ async fn enter(joinable: Result<Joinable, ErrorInfo>, nick: &str, conn: &mut Con
                 member_id: member,
                 media_token,
                 state,
+                room_id: Some(room_id),
             }
         }
         Err(error) => ServerMsg::Error { error },
@@ -299,6 +301,7 @@ async fn on_message(
                 name,
                 password,
                 nick,
+                room_id,
             },
         ) => {
             // Check the nick first: a session created for a join that then
@@ -308,7 +311,14 @@ async fn on_message(
             }
             let joinable = state
                 .registry
-                .create(&server_key, &name, &password, ip, &state.limits)
+                .create(
+                    &server_key,
+                    &name,
+                    &password,
+                    room_id.as_deref(),
+                    ip,
+                    &state.limits,
+                )
                 .await;
             login_step(joinable, &nick, conn, failed_joins).await
         }

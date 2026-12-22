@@ -61,6 +61,9 @@ enum Msg {
     Snapshot {
         reply: oneshot::Sender<SessionState>,
     },
+    MemberCount {
+        reply: oneshot::Sender<usize>,
+    },
     Prep {
         track: TrackRef,
         prep: Prep,
@@ -101,6 +104,10 @@ impl SessionHandle {
 
     pub async fn snapshot(&self) -> Option<SessionState> {
         self.ask(|reply| Msg::Snapshot { reply }).await
+    }
+
+    pub async fn member_count(&self) -> Option<usize> {
+        self.ask(|reply| Msg::MemberCount { reply }).await
     }
 }
 
@@ -235,6 +242,10 @@ impl Actor {
             }
             Msg::Snapshot { reply } => {
                 let _ = reply.send(self.session.snapshot());
+                return;
+            }
+            Msg::MemberCount { reply } => {
+                let _ = reply.send(self.session.member_count());
                 return;
             }
             Msg::Prep { track, prep } => {

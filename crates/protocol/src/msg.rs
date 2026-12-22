@@ -109,6 +109,10 @@ pub enum ClientMsg {
         name: String,
         password: String,
         nick: String,
+        /// The id this session had before (see `Joined::room_id`), so that
+        /// members who remember it find the session again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
     },
     JoinSession {
         name: String,
@@ -147,6 +151,10 @@ pub enum ServerMsg {
         member_id: MemberId,
         media_token: String,
         state: SessionState,
+        /// A secret id of the session, for `POST /sessions/status`. Absent
+        /// from servers that predate it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
     },
     State {
         state: SessionState,
@@ -178,6 +186,32 @@ pub enum ServerMsg {
     Error {
         error: ErrorInfo,
     },
+}
+
+/// The most ids one `StatusRequest` may carry.
+pub const MAX_STATUS_IDS: usize = 20;
+
+/// Whether `id` looks like a room id: 64 lowercase hex digits.
+pub fn valid_room_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Body of `POST /sessions/status`: which of these sessions are alive?
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusRequest {
+    pub room_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomStatus {
+    pub room_id: String,
+    pub members: u32,
+}
+
+/// Only the sessions that are alive; unknown ids are left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusResponse {
+    pub sessions: Vec<RoomStatus>,
 }
 
 #[cfg(test)]
@@ -286,6 +320,7 @@ mod tests {
                 member_id: 1,
                 media_token: "tok".into(),
                 state: state(),
+                room_id: Some("r".into()),
             },
             ServerMsg::State { state: state() },
             ServerMsg::Pong {
@@ -340,5 +375,64 @@ mod tests {
     #[test]
     fn unknown_type_is_an_error() {
         assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"nope"}"#).is_err());
+    }
+
+    #[test]
+    fn create_session_without_room_id_parses() {
+        let msg: ClientMsg = serde_json::from_value(json!({
+            "type": "create_session", "server_key": "k", "name": "n",
+            "password": "p", "nick": "a"
+        }))
+        .unwrap();
+        assert!(matches!(
+            msg,
+            ClientMsg::CreateSession { room_id: None, .. }
+        ));
+    }
+
+    #[test]
+    fn joined_without_room_id_parses() {
+        let msg: ServerMsg = serde_json::from_value(json!({
+            "type": "joined", "member_id": 1, "media_token": "t",
+            "state": serde_json::to_value(state()).unwrap()
+        }))
+        .unwrap();
+        assert!(matches!(msg, ServerMsg::Joined { room_id: None, .. }));
+    }
+
+    #[test]
+    fn room_id_absent_when_none() {
+        let create = serde_json::to_value(ClientMsg::CreateSession {
+            server_key: "k".into(),
+            name: "n".into(),
+            password: "p".into(),
+            nick: "a".into(),
+            room_id: None,
+        })
+        .unwrap();
+        let joined = serde_json::to_value(ServerMsg::Joined {
+            member_id: 1,
+            media_token: "t".into(),
+            state: state(),
+            room_id: None,
+        })
+        .unwrap();
+        for v in [create, joined] {
+            assert!(!v.as_object().unwrap().contains_key("room_id"), "{v}");
+        }
+    }
+
+    #[test]
+    fn valid_room_id_checks_length_and_alphabet() {
+        assert!(crate::valid_room_id(&"a".repeat(64)));
+        assert!(crate::valid_room_id(&"0123456789abcdef".repeat(4)));
+        for bad in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+        ] {
+            assert!(!crate::valid_room_id(&bad), "{bad}");
+        }
     }
 }

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use plulistentogether_protocol::{ErrorCode, ErrorInfo, TrackRef};
+use plulistentogether_protocol::{ErrorCode, ErrorInfo, RoomStatus, TrackRef, valid_room_id};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::OwnedSemaphorePermit;
@@ -36,12 +36,15 @@ struct Entry {
     handle: SessionHandle,
     password_hash: String,
     media_token: String,
+    /// The secret id members ask the session's status by.
+    room_id: String,
     queue_tracks: QueueTracks,
 }
 
 pub struct Joinable {
     pub handle: SessionHandle,
     pub media_token: String,
+    pub room_id: String,
 }
 
 /// How long a login waits for its turn to hash before giving up.
@@ -68,6 +71,11 @@ fn bad_password() -> ErrorInfo {
 fn random_token() -> String {
     let bytes: [u8; 32] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Compares secrets in constant time.
+fn same(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
 fn hash_password(password: &str) -> Result<String, ()> {
@@ -112,6 +120,7 @@ impl Registry {
         server_key: &str,
         name: &str,
         password: &str,
+        room_id: Option<&str>,
         ip: IpAddr,
         limits: &Limits,
     ) -> Result<Joinable, ErrorInfo> {
@@ -146,6 +155,11 @@ impl Registry {
         if sessions.contains_key(&key) {
             return Err(session_exists());
         }
+        // Keep the id the creator remembers, unless it is malformed or in use.
+        let room_id = room_id
+            .filter(|id| valid_room_id(id))
+            .filter(|id| !sessions.values().any(|e| same(&e.room_id, id)))
+            .map_or_else(random_token, str::to_owned);
         let weak: Weak<Registry> = Arc::downgrade(self);
         let expire_key = key.clone();
         let queue_tracks = QueueTracks::default();
@@ -166,12 +180,14 @@ impl Registry {
                 handle: handle.clone(),
                 password_hash,
                 media_token: media_token.clone(),
+                room_id: room_id.clone(),
                 queue_tracks,
             },
         );
         Ok(Joinable {
             handle,
             media_token,
+            room_id,
         })
     }
 
@@ -191,11 +207,12 @@ impl Registry {
                     e.handle.clone(),
                     e.password_hash.clone(),
                     e.media_token.clone(),
+                    e.room_id.clone(),
                 )
             })
         };
         let (known, hash) = match &found {
-            Some((_, hash, _)) => (true, hash.clone()),
+            Some((_, hash, ..)) => (true, hash.clone()),
             None => (false, self.dummy_hash.clone()),
         };
         let permit = Self::hash_slot(limits).await?;
@@ -210,7 +227,7 @@ impl Registry {
         })
         .await
         .map_err(|_| internal())?;
-        let (Some((handle, _, media_token)), true) = (found, ok && known) else {
+        let (Some((handle, _, media_token, room_id)), true) = (found, ok && known) else {
             limits.attempts.failed(ip, Instant::now());
             return Err(bad_password());
         };
@@ -221,16 +238,42 @@ impl Registry {
         Ok(Joinable {
             handle,
             media_token,
+            room_id,
         })
+    }
+
+    /// The live sessions among `ids`, each once, with their member counts.
+    pub async fn room_status(&self, ids: &[String]) -> Vec<RoomStatus> {
+        // The handles are cloned so that the lock is not held while asking.
+        let found: Vec<(String, SessionHandle)> = {
+            let sessions = self.sessions.lock().unwrap();
+            sessions
+                .values()
+                .filter(|e| ids.iter().any(|id| same(&e.room_id, id)))
+                .map(|e| (e.room_id.clone(), e.handle.clone()))
+                .collect()
+        };
+        let mut status = Vec::with_capacity(found.len());
+        for (room_id, handle) in found {
+            // `None`: the session has just expired.
+            if let Some(members) = handle.member_count().await {
+                status.push(RoomStatus {
+                    room_id,
+                    members: members as u32,
+                });
+            }
+        }
+        status
     }
 
     /// Whether the token belongs to a live session and `track` is in that
     /// session's queue: one session's token never opens another's files.
     pub fn token_allows(&self, token: &str, track: &TrackRef) -> bool {
-        self.sessions.lock().unwrap().values().any(|e| {
-            bool::from(e.media_token.as_bytes().ct_eq(token.as_bytes()))
-                && e.queue_tracks.lock().unwrap().contains(track)
-        })
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .any(|e| same(&e.media_token, token) && e.queue_tracks.lock().unwrap().contains(track))
     }
 
     /// Whether the token belongs to a live session.
@@ -239,7 +282,7 @@ impl Registry {
             .lock()
             .unwrap()
             .values()
-            .any(|e| bool::from(e.media_token.as_bytes().ct_eq(token.as_bytes())))
+            .any(|e| same(&e.media_token, token))
     }
 }
 
@@ -292,7 +335,7 @@ mod tests {
         name: &str,
         pw: &str,
     ) -> Result<Joinable, ErrorInfo> {
-        r.create(key, name, pw, IP, &Limits::default()).await
+        r.create(key, name, pw, None, IP, &Limits::default()).await
     }
 
     async fn join(r: &Registry, name: &str, pw: &str) -> Result<Joinable, ErrorInfo> {
@@ -437,7 +480,7 @@ mod tests {
     async fn hashing_is_bounded() {
         let (r, _d) = registry(Duration::from_secs(600));
         let limits = Limits::new(10, Duration::from_secs(600), 1);
-        r.create("key", "s", PW, IP, &limits).await.unwrap();
+        r.create("key", "s", PW, None, IP, &limits).await.unwrap();
         let held = limits.hashing.clone().acquire_owned().await.unwrap();
         let e = r.join("s", PW, IP, &limits).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::TooManyAttempts);
@@ -450,7 +493,7 @@ mod tests {
     async fn failures_are_counted_but_success_is_not() {
         let (r, _d) = registry(Duration::from_secs(60));
         let limits = Limits::new(2, Duration::from_secs(600), 2);
-        r.create("key", "s", PW, IP, &limits).await.unwrap();
+        r.create("key", "s", PW, None, IP, &limits).await.unwrap();
         for _ in 0..5 {
             r.join("s", PW, IP, &limits).await.unwrap();
         }
@@ -464,5 +507,63 @@ mod tests {
         }
         let e = r.join("s", PW, IP, &limits).await.err().unwrap();
         assert_eq!(e.code, ErrorCode::TooManyAttempts);
+    }
+
+    async fn create_with_id(r: &Arc<Registry>, name: &str, id: &str) -> Joinable {
+        r.create("key", name, PW, Some(id), IP, &Limits::default())
+            .await
+            .unwrap()
+    }
+
+    fn ids(of: &[&str]) -> Vec<String> {
+        of.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn create_reuses_given_room_id() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let id = "ab".repeat(32);
+        let made = create_with_id(&r, "s", &id).await;
+        assert_eq!(made.room_id, id);
+        assert_eq!(join(&r, "s", PW).await.unwrap().room_id, id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn room_id_survives_expiry() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let id = create(&r, "key", "s", PW).await.unwrap().room_id;
+        assert!(valid_room_id(&id));
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert!(r.room_status(&ids(&[&id])).await.is_empty());
+        create_with_id(&r, "s", &id).await;
+        let found = r.room_status(&ids(&[&id])).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].room_id, id);
+    }
+
+    #[tokio::test]
+    async fn bad_or_taken_room_id_is_replaced() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let bad = create_with_id(&r, "a", "x").await.room_id;
+        assert!(valid_room_id(&bad));
+        let taken = create_with_id(&r, "b", &bad).await.room_id;
+        assert!(valid_room_id(&taken));
+        assert_ne!(taken, bad);
+    }
+
+    #[tokio::test]
+    async fn room_status_counts_members() {
+        let (r, _d) = registry(Duration::from_secs(60));
+        let j = create(&r, "key", "s", PW).await.unwrap();
+        let asked = ids(&[&j.room_id, &"0".repeat(64), &j.room_id]);
+        let count = |members| {
+            vec![RoomStatus {
+                room_id: j.room_id.clone(),
+                members,
+            }]
+        };
+        assert_eq!(r.room_status(&asked).await, count(0));
+        j.handle.join("ala".into()).await.unwrap().unwrap();
+        assert_eq!(r.room_status(&asked).await, count(1));
     }
 }

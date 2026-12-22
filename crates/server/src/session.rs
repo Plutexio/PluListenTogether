@@ -130,6 +130,10 @@ impl Session {
         self.members.is_empty()
     }
 
+    pub fn member_count(&self) -> usize {
+        self.members.len()
+    }
+
     /// Bumps the version once if anything changed since the last commit.
     fn commit(&mut self) {
         if self.dirty {

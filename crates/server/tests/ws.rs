@@ -259,6 +259,7 @@ async fn join_errors_keep_the_connection() {
         name: "n".into(),
         password: "p".into(),
         nick: "a".into(),
+        room_id: None,
     })
     .await;
     assert!(
@@ -280,6 +281,7 @@ async fn invalid_nick_does_not_create_the_session() {
         name: "wieczór".into(),
         password: PASSWORD.into(),
         nick: nick.into(),
+        room_id: None,
     };
     c.send(&create("   ")).await;
     assert!(
@@ -657,4 +659,55 @@ async fn media_of_other_session_is_404() {
     assert_eq!(get("yt2yt2yt2yt", "wrong").await.unwrap().status(), 401);
     // Ids that are not ids at all.
     assert_eq!(get("..%2Fx", &media_token).await.unwrap().status(), 404);
+}
+
+async fn post_status(s: &TestServer, body: String) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("http://{}/sessions/status", s.addr))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn status_body(ids: Vec<String>) -> String {
+    serde_json::to_string(&StatusRequest { room_ids: ids }).unwrap()
+}
+
+#[tokio::test]
+async fn status_endpoint_lists_known_rooms() {
+    let s = start(FakeFetcher::new()).await;
+    let (_a, joined) = Client::in_session(&s, "room", "ala", true).await;
+    let ServerMsg::Joined { room_id, .. } = joined else {
+        panic!()
+    };
+    let id = room_id.expect("the server gives a room id");
+    let res = post_status(&s, status_body(vec!["0".repeat(64), id.clone()])).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let body: StatusResponse = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    assert_eq!(
+        body.sessions,
+        vec![RoomStatus {
+            room_id: id,
+            members: 1
+        }]
+    );
+}
+
+#[tokio::test]
+async fn status_endpoint_rejects_too_many_ids() {
+    let s = start(FakeFetcher::new()).await;
+    let res = post_status(&s, status_body(vec!["a".repeat(64); MAX_STATUS_IDS])).await;
+    assert_eq!(res.status(), 200);
+    let res = post_status(&s, status_body(vec!["a".repeat(64); MAX_STATUS_IDS + 1])).await;
+    assert_eq!(res.status(), 400);
+}
+
+#[tokio::test]
+async fn status_endpoint_rejects_large_body() {
+    let s = start(FakeFetcher::new()).await;
+    let res = post_status(&s, status_body(vec!["a".repeat(5000)])).await;
+    assert_eq!(res.status(), 413);
 }

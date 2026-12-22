@@ -114,6 +114,7 @@ impl Client {
                 name: name.into(),
                 password: PASSWORD.into(),
                 nick: nick.into(),
+                room_id: None,
             }
         } else {
             ClientMsg::JoinSession {

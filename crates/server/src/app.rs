@@ -1,16 +1,17 @@
-//! The HTTP router: `/health`, `/ws` and `/media`.
+//! The HTTP router: `/health`, `/ws`, `/media` and `/sessions/status`.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Extension;
+use axum::Json;
 use axum::Router;
 use axum::extract::connect_info::ConnectInfo;
-use axum::extract::{Query, Request, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use plulistentogether_protocol::{Source, TrackRef};
+use axum::routing::{get, post};
+use plulistentogether_protocol::{MAX_STATUS_IDS, Source, StatusRequest, StatusResponse, TrackRef};
 use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -21,6 +22,9 @@ use crate::media::{Fetcher, MediaCache};
 use crate::registry::Registry;
 use crate::validate;
 use crate::ws;
+
+/// Twenty room ids are well under this.
+const MAX_STATUS_BODY_BYTES: usize = 4 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -40,6 +44,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(ws_upgrade))
         .route("/media", get(media))
+        .route(
+            "/sessions/status",
+            post(session_status).layer(DefaultBodyLimit::max(MAX_STATUS_BODY_BYTES)),
+        )
         .with_state(state)
 }
 
@@ -80,6 +88,23 @@ async fn ws_upgrade(
         .max_message_size(ws::MAX_MESSAGE_BYTES)
         .max_frame_size(ws::MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| ws::handle(socket, state, ip, guards))
+}
+
+/// Which of the sessions the caller knows the secret ids of are alive. The
+/// ids are secrets, so nothing about the request is logged.
+async fn session_status(
+    State(state): State<AppState>,
+    Json(request): Json<StatusRequest>,
+) -> Response {
+    if request.room_ids.len() > MAX_STATUS_IDS {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let sessions = state.registry.room_status(&request.room_ids).await;
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(StatusResponse { sessions }),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

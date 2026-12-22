@@ -60,6 +60,7 @@ impl JoinRequest {
                 name,
                 password,
                 nick,
+                room_id: None,
             },
             JoinRequest::Join {
                 name,
@@ -429,6 +430,7 @@ async fn connect_inner(
                     member_id,
                     media_token,
                     state,
+                    ..
                 } => return Ok((member_id, media_token, state)),
                 ServerMsg::Error { error } => return Err(fatal_or_retry(error)),
                 _ => {}
