@@ -2,6 +2,7 @@
 //! read. No Qt in here, so it is all unit-testable.
 
 use plulistentogether_client_core::audio::MixerStats;
+use plulistentogether_client_core::recent::{ActiveSession, RecentSession};
 use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::text::{artists, mmss};
 use plulistentogether_protocol::{
@@ -135,6 +136,38 @@ pub fn settings_json(s: &Settings) -> Value {
         "volume": s.volume,
         "normalize_volume": s.normalize_volume,
     })
+}
+
+/// The live recent sessions as the connect page lists them, without their
+/// passwords. Those no longer remembered are left out: the user may have
+/// removed one while the servers were being asked.
+pub fn recent_json(active: &[ActiveSession], remembered: &[RecentSession]) -> Value {
+    active
+        .iter()
+        .filter_map(|a| {
+            let entry = remembered
+                .iter()
+                .find(|r| r.room_id == a.session.room_id && r.server_url == a.session.server_url)?;
+            Some(json!({
+                "id": entry.room_id,
+                "name": entry.name,
+                "server": entry.server_url,
+                "members": a.members,
+                "people": people_text(a.members),
+            }))
+        })
+        .collect()
+}
+
+/// "nikogo nie ma", "1 osoba", "3 osoby", "12 osób".
+pub fn people_text(n: u32) -> String {
+    let noun = match (n, n % 10, n % 100) {
+        (0, _, _) => return "nikogo nie ma".into(),
+        (1, _, _) => "osoba",
+        (_, 2..=4, r) if !(12..=14).contains(&r) => "osoby",
+        _ => "osób",
+    };
+    format!("{n} {noun}")
 }
 
 /// What the audio dialog and the diagnostics show, refreshed twice a second.
@@ -427,6 +460,73 @@ mod tests {
             settings_json(&Settings::default())["normalize_volume"],
             true
         );
+    }
+
+    fn remembered(name: &str, room_id: &str) -> RecentSession {
+        RecentSession {
+            server_url: "wss://h/ws".into(),
+            name: name.into(),
+            password: "tajne-haslo".into(),
+            room_id: room_id.into(),
+        }
+    }
+
+    #[test]
+    fn people_texts_use_polish_plurals() {
+        for (n, text) in [
+            (0, "nikogo nie ma"),
+            (1, "1 osoba"),
+            (2, "2 osoby"),
+            (4, "4 osoby"),
+            (5, "5 osób"),
+            (12, "12 osób"),
+            (22, "22 osoby"),
+        ] {
+            assert_eq!(people_text(n), text);
+        }
+    }
+
+    #[test]
+    fn recent_json_has_no_password() {
+        let list = [remembered("Wieczór", "a1")];
+        let active = [ActiveSession {
+            session: list[0].clone(),
+            members: 2,
+        }];
+        let json = recent_json(&active, &list);
+        assert!(!json.to_string().contains("tajne-haslo"));
+        assert_eq!(
+            json,
+            json!([{"id": "a1", "name": "Wieczór", "server": "wss://h/ws",
+                    "members": 2, "people": "2 osoby"}])
+        );
+    }
+
+    #[test]
+    fn recent_json_skips_forgotten() {
+        let kept = remembered("kept", "a1");
+        let active = [
+            ActiveSession {
+                session: remembered("forgotten", "b2"),
+                members: 1,
+            },
+            ActiveSession {
+                session: kept.clone(),
+                members: 0,
+            },
+        ];
+        let json = recent_json(&active, &[kept]);
+        assert_eq!(json.as_array().unwrap().len(), 1);
+        assert_eq!(json[0]["name"], "kept");
+    }
+
+    #[test]
+    fn settings_hide_session_passwords() {
+        let s = Settings {
+            recent_sessions: vec![remembered("s", "a1")],
+            ..Settings::default()
+        };
+        assert!(!settings_json(&s).to_string().contains("tajne-haslo"));
     }
 
     #[test]

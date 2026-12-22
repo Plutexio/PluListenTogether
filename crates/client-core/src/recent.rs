@@ -100,9 +100,12 @@ pub fn status_url(server_url: &str) -> Option<Url> {
     Some(url)
 }
 
+/// What `active` asks with, named so callers need no `reqwest` of their own.
+pub type HttpClient = reqwest::Client;
+
 /// The client `active` asks with. Redirects are not followed: the request
 /// carries secret ids.
-pub fn http_client() -> anyhow::Result<reqwest::Client> {
+pub fn http_client() -> anyhow::Result<HttpClient> {
     install_crypto_provider();
     Ok(reqwest::Client::builder()
         .user_agent(USER_AGENT)

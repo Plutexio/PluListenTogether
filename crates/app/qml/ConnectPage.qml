@@ -3,7 +3,8 @@ import PluListenTogether
 
 // Shown while there is no session: where to connect and which session to
 // create or join, on a card in the middle of the sheet. The fields are
-// remembered by the client, except the session's password. The server key is
+// remembered by the client; the session's password only with a session that
+// was entered, to offer it again under "Ostatnie sesje". The server key is
 // only ever typed in here; once saved the field stays empty and says so.
 Flickable {
     id: root
@@ -13,10 +14,25 @@ Flickable {
     // A new session needs a password of at least 8 characters (the server
     // refuses shorter ones).
     readonly property bool weakPassword: passwordField.text.length < 8
+    readonly property var recent: JSON.parse(Listen.recent)
+    // Set while joining from the recent list: if that fails, the password is
+    // most likely what has changed.
+    property bool joiningRecent: false
 
     function submit(create) {
         Listen.connectSession(serverField.text, keyField.text, nickField.text,
                               nameField.text, passwordField.text, create)
+    }
+
+    function joinRecent(session) {
+        serverField.text = session.server
+        nameField.text = session.name
+        passwordField.text = ""
+        joiningRecent = true
+        Listen.joinRecent(session.id, nickField.text)
+        // Refused at once (no nick): there was no attempt to wait for.
+        if (!joining)
+            joiningRecent = false
     }
 
     contentWidth: width
@@ -27,6 +43,28 @@ Flickable {
     Component.onCompleted: {
         serverField.text = saved.server_url ?? ""
         nickField.text = saved.nick ?? ""
+    }
+
+    Connections {
+        target: Listen
+        function onPhaseChanged() {
+            if (!root.joiningRecent || root.joining)
+                return
+            root.joiningRecent = false
+            // Later, once the field is enabled again.
+            if (Listen.phase === "connect" && Listen.connectError.length > 0)
+                Qt.callLater(() => passwordField.forceActiveFocus())
+        }
+    }
+
+    // Who is where, while this page can be seen.
+    Timer {
+        interval: 5000
+        repeat: true
+        triggeredOnStart: true
+        running: root.visible && root.Window.window !== null && root.Window.window.visible
+                 && root.Window.visibility !== Window.Minimized && Listen.phase === "connect"
+        onTriggered: Listen.refreshRecent()
     }
 
     Rectangle {
@@ -73,6 +111,14 @@ Flickable {
                         font.pixelSize: Appearance.fontSize.smaller
                     }
                 }
+            }
+
+            RecentSessions {
+                width: parent.width
+                enabled: !root.joining
+                sessions: root.recent
+                onJoinRequested: session => root.joinRecent(session)
+                onForgetRequested: id => Listen.forgetRecent(id)
             }
 
             StyledTextField {

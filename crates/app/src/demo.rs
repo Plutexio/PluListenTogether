@@ -2,6 +2,7 @@
 //! server. Includes the awkward cases (very long title, no cover, a
 //! download in progress or failed, a member that cannot play).
 
+use plulistentogether_client_core::recent::{ActiveSession, RecentSession};
 use plulistentogether_client_core::spotify::library::PlaylistInfo;
 use plulistentogether_protocol::{
     Command, Member, MemberId, MemberStatus, Playback, Prep, QueueEntry, RepeatMode, SessionState,
@@ -321,6 +322,24 @@ pub fn demo_playlist_tracks(id: &str) -> Vec<Track> {
             artists: vec![format!("Wykonawca {}", (i + seed) % 5 + 1)],
             duration_ms: 150_000 + (i * 9_001 + seed * 1_000) % 180_000,
             artwork_url: (i % 2 == 0).then(|| cover(((i + seed) * 37 % 360) as u32)),
+        })
+        .collect()
+}
+
+/// The recent sessions of `--demo --page connect`: one with people in it and
+/// one that is empty.
+pub fn demo_recent() -> Vec<ActiveSession> {
+    [("Piątkowe granie", 2), ("Nocna zmiana", 0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, members))| ActiveSession {
+            session: RecentSession {
+                server_url: "wss://serwer.example/ws".into(),
+                name: name.into(),
+                password: String::new(),
+                room_id: format!("{i:064}"),
+            },
+            members,
         })
         .collect()
 }

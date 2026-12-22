@@ -39,6 +39,8 @@ pub mod qobject {
         #[qproperty(QString, settings)]
         /// Whether this build can show a Discord status at all.
         #[qproperty(bool, discord_available)]
+        /// `view::recent_json`: the recent sessions that are alive.
+        #[qproperty(QString, recent)]
         type Listen = super::ListenRust;
 
         /// Call once when the window is up: handles `--demo` and
@@ -46,8 +48,8 @@ pub mod qobject {
         #[qinvokable]
         fn startup(self: Pin<&mut Self>);
 
-        /// Empty `key` means the saved one. Saves server, key and nick (never
-        /// the password).
+        /// Empty `key` means the saved one. Saves server, key and nick; the
+        /// session and its password only once it has been entered.
         #[qinvokable]
         fn connect_session(
             self: Pin<&mut Self>,
@@ -58,6 +60,19 @@ pub mod qobject {
             password: &QString,
             create: bool,
         );
+
+        /// Asks the servers which recent sessions are alive; `recent` follows.
+        /// Does nothing away from the connect page.
+        #[qinvokable]
+        fn refresh_recent(self: Pin<&mut Self>);
+
+        /// Joins the recent session `id` with its saved password.
+        #[qinvokable]
+        fn join_recent(self: Pin<&mut Self>, id: &QString, nick: &QString);
+
+        /// Removes the recent session `id` from the list.
+        #[qinvokable]
+        fn forget_recent(self: Pin<&mut Self>, id: &QString);
 
         #[qinvokable]
         fn leave(self: Pin<&mut Self>);
@@ -164,7 +179,7 @@ pub mod qobject {
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
@@ -174,6 +189,7 @@ use plulistentogether_client_core::audio::output::Output;
 use plulistentogether_client_core::client::{ClientEvent, ListenClient, position_ms};
 use plulistentogether_client_core::clock::LocalClock;
 use plulistentogether_client_core::connection::{ConnStatus, Connection, JoinRequest};
+use plulistentogether_client_core::recent::{self, ActiveSession, RecentSession};
 use plulistentogether_client_core::settings::Settings;
 use plulistentogether_client_core::spotify::{SpotifyAccount, library, links, webapi};
 use plulistentogether_client_core::text::{error_text, notice_text, status_text};
@@ -241,6 +257,21 @@ struct Core {
     demo_started: Instant,
     /// The demo's session, which the demo's commands change.
     demo_state: Mutex<plulistentogether_protocol::SessionState>,
+    /// The recent sessions the servers last said were alive.
+    active: Mutex<Vec<ActiveSession>>,
+    /// Built on first use; `None` if that failed.
+    status_http: OnceLock<Option<recent::HttpClient>>,
+    /// One status request at a time.
+    status_busy: AtomicBool,
+}
+
+/// Frees `status_busy` however the request ends.
+struct StatusBusy(Arc<Core>);
+
+impl Drop for StatusBusy {
+    fn drop(&mut self) {
+        self.0.status_busy.store(false, Ordering::SeqCst);
+    }
 }
 
 static CORE: Mutex<Option<Arc<Core>>> = Mutex::new(None);
@@ -279,6 +310,9 @@ impl Core {
             demo: flag("--demo"),
             demo_started: Instant::now(),
             demo_state: Mutex::new(demo::demo_state()),
+            active: Mutex::new(Vec::new()),
+            status_http: OnceLock::new(),
+            status_busy: AtomicBool::new(false),
         });
         *lock(&CORE) = Some(core.clone());
         core
@@ -366,6 +400,7 @@ pub struct ListenRust {
     stats: QString,
     settings: QString,
     discord_available: bool,
+    recent: QString,
     core: Arc<Core>,
     next_request: i32,
     integrations: Integrations,
@@ -403,6 +438,7 @@ impl Default for ListenRust {
             stats: QString::default(),
             settings,
             discord_available: DISCORD_APP_ID.is_some(),
+            recent: QString::from("[]"),
             core,
             next_request: 0,
             integrations: Integrations::default(),
@@ -426,6 +462,88 @@ impl qobject::Listen {
     fn refresh_settings(mut self: Pin<&mut Self>) {
         let json = view::settings_json(&lock(&self.rust().core.settings));
         self.as_mut().set_settings(json_qstring(&json));
+    }
+
+    /// Shows the last answer of the servers, less what has been forgotten
+    /// since it was asked for.
+    fn publish_recent(mut self: Pin<&mut Self>) {
+        let core = self.core();
+        let json = {
+            let active = lock(&core.active);
+            // The demo's sessions are made up: the settings know nothing of
+            // them (and are not to be touched).
+            let remembered = if core.demo {
+                active.iter().map(|a| a.session.clone()).collect()
+            } else {
+                lock(&core.settings).recent_sessions.clone()
+            };
+            view::recent_json(&active, &remembered)
+        };
+        self.as_mut().set_recent(json_qstring(&json));
+    }
+
+    pub fn refresh_recent(self: Pin<&mut Self>) {
+        let core = self.core();
+        if core.demo || self.phase().to_string() != "connect" {
+            return;
+        }
+        let list = lock(&core.settings).recent_sessions.clone();
+        if list.is_empty() {
+            lock(&core.active).clear();
+            self.publish_recent();
+            return;
+        }
+        if core.status_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let busy = StatusBusy(core.clone());
+        let qt = self.qt_thread();
+        core.handle.clone().spawn(async move {
+            let core = &busy.0;
+            let http = core.status_http.get_or_init(|| {
+                recent::http_client()
+                    .map_err(|e| tracing::warn!("cannot ask for session status: {e:#}"))
+                    .ok()
+            });
+            let Some(http) = http else { return };
+            let active = recent::active(http, &list).await;
+            *lock(&core.active) = active;
+            let _ = qt.queue(|l| l.publish_recent());
+        });
+    }
+
+    pub fn join_recent(self: Pin<&mut Self>, id: &QString, nick: &QString) {
+        let core = self.core();
+        if core.demo {
+            return;
+        }
+        let id = id.to_string();
+        let found = lock(&core.settings)
+            .recent_sessions
+            .iter()
+            .find(|e| e.room_id == id)
+            .cloned();
+        let Some(session) = found else { return };
+        self.connect_session(
+            &QString::from(&session.server_url),
+            &QString::default(),
+            nick,
+            &QString::from(&session.name),
+            &QString::from(&session.password),
+            false,
+        );
+    }
+
+    pub fn forget_recent(self: Pin<&mut Self>, id: &QString) {
+        let core = self.core();
+        let id = id.to_string();
+        if core.demo {
+            lock(&core.active).retain(|a| a.session.room_id != id);
+        } else {
+            recent::forget(&mut lock(&core.settings).recent_sessions, &id);
+            core.save_settings();
+        }
+        self.publish_recent();
     }
 
     fn refresh_spotify(mut self: Pin<&mut Self>) {
@@ -460,6 +578,11 @@ impl qobject::Listen {
         });
         self.as_mut().refresh_devices();
 
+        if core.demo && flag_value("--page").as_deref() == Some("connect") {
+            *lock(&core.active) = demo::demo_recent();
+            self.publish_recent();
+            return;
+        }
         if core.demo {
             let me = demo::ME;
             let state = lock(&core.demo_state).clone();
@@ -552,13 +675,24 @@ impl qobject::Listen {
         self.as_mut().set_connect_error(QString::default());
         self.as_mut().set_phase(QString::from("joining"));
 
+        // What to remember once in; the server gives the id.
+        let entered = RecentSession {
+            server_url: settings.server_url.clone(),
+            name: name.clone(),
+            password: password.clone(),
+            room_id: String::new(),
+        };
         let join = if create {
+            // Recreating a session keeps the id the friends know it by.
+            let room_id =
+                recent::room_id_for(&settings.recent_sessions, &settings.server_url, &name)
+                    .map(str::to_owned);
             JoinRequest::Create {
                 server_key: settings.server_key.clone(),
                 name,
                 password,
                 nick,
-                room_id: None,
+                room_id,
             }
         } else {
             JoinRequest::Join {
@@ -570,7 +704,7 @@ impl qobject::Listen {
         let qt = self.qt_thread();
         let task_core = core.clone();
         core.handle.clone().spawn(async move {
-            run_session(task_core, qt, settings, join).await;
+            run_session(task_core, qt, settings, join, entered).await;
         });
     }
 
@@ -1051,7 +1185,13 @@ async fn wait_for_termination() {
 }
 
 /// Starts the client and follows it until the session ends.
-async fn run_session(core: Arc<Core>, qt: Qt, settings: Settings, join: JoinRequest) {
+async fn run_session(
+    core: Arc<Core>,
+    qt: Qt,
+    settings: Settings,
+    join: JoinRequest,
+    entered: RecentSession,
+) {
     let client = match ListenClient::start(&settings, join, core.spotify.clone()).await {
         Ok(client) => client,
         Err(e) => {
@@ -1069,8 +1209,22 @@ async fn run_session(core: Arc<Core>, qt: Qt, settings: Settings, join: JoinRequ
     *core.client.write().await = Some(client);
 
     let task_core = core.clone();
-    let task = tokio::spawn(follow(task_core, qt, conn));
+    let task = tokio::spawn(follow(task_core, qt, conn, entered));
     core.spawn_session_task(task);
+}
+
+/// Adds the session just entered to the recent ones. A server that gives no
+/// id cannot be asked about it later, so then there is nothing to keep.
+fn remember_session(core: &Core, conn: &Connection, entered: &RecentSession) {
+    let Some(room_id) = conn.room_id() else {
+        return;
+    };
+    let entry = RecentSession {
+        room_id,
+        ..entered.clone()
+    };
+    recent::remember(&mut lock(&core.settings).recent_sessions, entry);
+    core.save_settings();
 }
 
 /// Starts the system media controls; their events become `Listen.command`
@@ -1096,7 +1250,7 @@ fn start_media(qt: Qt) -> Option<MediaControlsHandle> {
 
 /// Mirrors the connection into the properties until the session fails or the
 /// task is aborted by `leave`.
-async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
+async fn follow(core: Arc<Core>, qt: Qt, conn: Connection, entered: RecentSession) {
     let mut status = conn.status();
     let mut session = conn.session();
     let mut notices = conn.notices();
@@ -1138,6 +1292,9 @@ async fn follow(core: Arc<Core>, qt: Qt, conn: Connection) {
                     let json = json_qstring(&view::session_json(&state, me));
                     let first = !joined;
                     joined = true;
+                    if first {
+                        remember_session(&core, &conn, &entered);
+                    }
                     let queued = qt.queue(move |mut l| {
                         l.as_mut().set_member_id(me as i32);
                         l.as_mut().set_session(json);

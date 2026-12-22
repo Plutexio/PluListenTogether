@@ -48,6 +48,13 @@ only; the disk holds just the cache of downloaded audio.
 Without Docker: `PLT_SERVER_KEY=... cargo run --release -p plulistentogether-server`
 (with `yt-dlp` and `ffmpeg` in `PATH`).
 
+### Session status
+
+`POST /sessions/status` with `{"room_ids": ["…"]}` (at most 20 ids, 4 KiB)
+answers `{"sessions": [{"room_id": "…", "members": 2}]}` for those that are
+alive. A room id is a secret 256-bit value that the server tells only to
+members of the session, so the endpoint cannot be used to discover sessions.
+
 ### Behind a Cloudflare tunnel
 
 The compose file publishes the port on `127.0.0.1` only, as 7880 by default
@@ -120,7 +127,12 @@ CI makes its Windows package with the same script.
 Screens (all in Polish):
 
 - **Connect**: server address, server key (only to create a session), nick,
-  session name and password. Everything but the password is remembered.
+  session name and password. Server, key and nick are remembered. Above the
+  form, "Ostatnie sesje" lists up to five of the sessions entered lately that
+  are still alive, with the number of people in each, to join with one click
+  (asked every 5 s while the page is visible; the last 20 are kept, and those
+  not running are only hidden). Their passwords are saved in `settings.toml`
+  in clear text, like the server key.
 - **Teraz gra**: cover, wavy progress bar (drag to seek), previous, play/pause,
   next, local volume, and the queue (the menu of an entry plays it now, plays
   it next, moves it up or down or removes it).
@@ -133,7 +145,8 @@ Screens (all in Polish):
 Settings, themes and logs live where `plt-cli` keeps them (see below), in the
 same `settings.toml`, plus `app.toml` and `themes/` for the app's own
 preferences. For screenshots and testing: `--demo` (a made-up session, no
-network), `--page now|search`, `--open appearance|spotify|audio|app|diagnostics`,
+network), `--page now|search|connect` (`connect` shows the connect page with made-up
+recent sessions), `--open appearance|spotify|audio|app|diagnostics`,
 `--screenshot FILE [--screenshot-delay MS]`, `--size WxH`, `--search TEXT`,
 `--source sp|yt|sc`, and `--connect-test create|join` (connects with the saved
 fields; the session comes from `PLT_TEST_SESSION` and `PLT_TEST_PASSWORD`).
